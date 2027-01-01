@@ -44,7 +44,8 @@ const TEXTS = {
  *   "auto") the phone's language, English by default.
  */
 function pluginLanguage(config) {
-	if (config.language === "fr" || config.language === "en") return config.language;
+	if (config.language === "fr" || config.language === "en")
+		return config.language;
 	const locale =
 		typeof navigator !== "undefined" && navigator.language
 			? navigator.language
