@@ -54,7 +54,7 @@ function toStoreText(markdown) {
 		.split("\n")
 		.map((line) => {
 			const heading = line.match(/^#{1,6}\s+(.*)$/);
-			if (heading) return `${stripInline(heading[1])} :`;
+			if (heading) return `${stripInline(heading[1])}:`;
 			const item = line.match(/^(\s*)[-*]\s+(.*)$/);
 			if (item) return `${item[1]}• ${stripInline(item[2])}`;
 			return stripInline(line);
@@ -94,11 +94,11 @@ function entriesFromCommits(commits) {
  * @returns {string} The GitHub release body.
  */
 function releaseBody({ version, entries, commits, since }) {
-	const parts = [entries, "", "### Texte pour le store (à copier-coller)", "", "```text", toStoreText(entries), "```", ""];
-	parts.push(`Fichier à téléverser dans le Developer Dashboard (New Release) : **StroyCommute-${version}.pbw**, ci-dessous.`, "");
+	const parts = [entries, "", "### Appstore release notes (plain text)", "", "```text", toStoreText(entries), "```", ""];
+	parts.push(`Watch app: **StroyCommute-${version}.pbw**, below. To publish it by hand: Developer Dashboard > New Release.`, "");
 	if (commits.length) {
 		parts.push(
-			`<details><summary>${commits.length} commit(s)${since ? ` depuis ${since}` : ""}</summary>`,
+			`<details><summary>${commits.length} commit(s)${since ? ` since ${since}` : ""}</summary>`,
 			"",
 			...commits.map((c) => `- ${c.subject} (${c.sha.slice(0, 7)})`),
 			"",

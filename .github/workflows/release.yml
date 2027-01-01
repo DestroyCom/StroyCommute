@@ -8,16 +8,13 @@ name: Release
 # plain-text version for the appstore. The appstore refuses a version that
 # was already used, which is why every run bumps it first.
 #
-# With "Publish to the Pebble appstore" ticked (the default), the `store` job then uploads
-# the .pbw and the notes, and users get the version right away. Otherwise
-# upload it by hand in the Developer Dashboard (app > New Release).
+# With "Publish to the Pebble appstore" ticked (the default), the `store` job
+# then uploads the .pbw and the notes, and users get the version right away.
+# Otherwise upload it by hand in the Developer Dashboard (app > New Release).
 #
-# One-time setup for the `store` job (no secret: the appstore trusts this
-# workflow's GitHub OIDC token):
-# - Developer Dashboard > Settings > Publish from GitHub Actions: register
-#   DestroyCom/StroyCommute, release.yml and the main branch;
-# - repository variable PEBBLE_APP_ID (Settings > Secrets and variables >
-#   Actions > Variables): the ID in the URL of the app's store page.
+# The `store` job needs no secret: the appstore trusts this workflow's GitHub
+# OIDC token once DestroyCom/StroyCommute, release.yml and the main branch are
+# registered in Developer Dashboard > Settings > Publish from GitHub Actions.
 #
 # If only the `store` job fails, use "Re-run failed jobs": it uploads the same
 # .pbw again. A new run would bump the version once more.
@@ -53,17 +50,6 @@ jobs:
         run: |
           echo "::error::Run the Release workflow on main (it pushes the version bump there)."
           exit 1
-
-      # Before the version bump: nothing to undo if the setup is missing.
-      - name: Check the appstore setup
-        if: inputs.publish_to_store
-        env:
-          APP_ID: ${{ vars.PEBBLE_APP_ID }}
-        run: |
-          [[ "${APP_ID}" =~ ^[A-Za-z0-9_-]+$ ]] || {
-            echo "::error::Set the repository variable PEBBLE_APP_ID to the app's appstore ID (see the top of release.yml)."
-            exit 1
-          }
 
       - uses: actions/checkout@v4
         with:
@@ -180,7 +166,7 @@ jobs:
       - name: Upload to the appstore
         env:
           API: https://appstore-api.repebble.com
-          APP_ID: ${{ vars.PEBBLE_APP_ID }}
+          APP_ID: 861a9def83ad417d89eee4cd # https://apps.repebble.com/861a9def83ad417d89eee4cd
           VERSION: ${{ needs.release.outputs.version }}
         run: |
           TOKEN="$(curl -fsS -H "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
