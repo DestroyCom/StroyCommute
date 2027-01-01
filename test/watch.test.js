@@ -196,18 +196,47 @@ test("cycling quickly asks only for the screen it stops on", async () => {
 	watch.restore();
 });
 
-test("switching between lines of different colors reuses the banner texts", async () => {
+test("leaving a stop forgets its request, coming back asks again", async () => {
+	const STOP2 = { ...STOP, stopRef: "STIF:StopPoint:Q:2:", stopName: "Arcueil" };
+	const watch = await started([STOP, STOP2]);
+	const asked = () => watch.sent.filter((m) => m.itemType === "refreshStop").map((m) => m.stopRef);
+	assert.deepStrictEqual(asked(), [STOP.stopRef]); // never answered
+	watch.press("down");
+	watch.advance(700);
+	watch.press("up");
+	watch.advance(700);
+	assert.deepStrictEqual(asked(), [STOP.stopRef, STOP2.stopRef, STOP.stopRef]);
+	watch.restore();
+});
+
+test("a config sent twice at once shows each stop once, in order", async () => {
+	const STOP2 = { ...STOP, stopRef: "STIF:StopPoint:Q:2:", stopName: "Arcueil" };
+	const watch = await loadWatch();
+	const [meta, one, two] = configItems([STOP, STOP2]);
+	for (const item of [meta, one, meta, two, two, one]) watch.deliver(item);
+	const seen = [];
+	for (let i = 0; i < 3; i++) {
+		seen.push(watch.screen()[0]);
+		watch.press("down");
+	}
+	assert.deepStrictEqual(seen, ["4 — Bagneux", "4 — Arcueil", "Réglages"]);
+	watch.restore();
+});
+
+test("switching between lines of different colors reuses the banner text", async () => {
 	const RER = { stopRef: "STIF:StopPoint:Q:9:", lineRef: "STIF:Line::C01743:", lineName: "B", stopName: "Gentilly", lineColor: "#5291CE", lineTextColor: "#000000" };
 	const watch = await started([STOP, RER]);
 	const banner = watch.root.contents[0].contents[0];
 	for (let i = 0; i < 6; i++) watch.press("down");
-	assert.strictEqual(banner.contents.length, 2); // one per text color
+	assert.strictEqual(banner.contents.length, 1);
+	assert.strictEqual(banner.contents[0].style.color, "#FFFFFF");
 	assert.strictEqual(watch.screen()[0], "4 — Bagneux");
 	assert.strictEqual(watch.bannerColor(), "#BE418D");
 	watch.press("down");
 	assert.strictEqual(watch.screen()[0], "B — Gentilly");
 	assert.strictEqual(watch.bannerColor(), "#5291CE");
-	assert.strictEqual(banner.contents.filter((c) => c.visible).length, 1);
+	assert.strictEqual(banner.contents.length, 1);
+	assert.strictEqual(banner.contents[0].style.color, "#000000");
 	watch.restore();
 });
 
@@ -383,7 +412,7 @@ test("with nothing configured, the screen says so and where to fix it", async ()
 
 test("the round screen (Gabbro) keeps the text away from the edges", async () => {
 	const watch = await started([STOP], { screen: { width: 260, height: 260, round: true } });
-	const [banner, , line, , status, , , footer] = watch.root.contents[0].contents;
+	const [banner, , line, status, , , footer] = watch.root.contents[0].contents;
 	assert.ok(banner.top > 0);
 	assert.ok(line.left >= 20 && status.top > 120);
 	// The bottom of the circle is narrow: a 120 px wide 18 px footer let

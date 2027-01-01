@@ -94,7 +94,8 @@ AppMessage now carries traffic in both directions:
 - **watch→phone (`refreshStop`)**: one item for the currently viewed
   trip, sent by embeddedjs's timer — `{itemType: "refreshStop", stopRef,
   lineRef, lineName, destStopRef?}`.
-- **phone→watch (`departureUpdate`)**: pkjs's reply to each `refreshStop`
+- **phone→watch (`departureUpdate`)**: pkjs's reply to the latest
+  `refreshStop` only (an earlier one still in flight is cached, not sent)
   — `{itemType: "departureUpdate", stopRef, lineRef, destStopRef?, state,
   lineName, destination, minutes, minutes2, atStop, cancelled, mission?,
   mission2?, quotaRemaining}`. The watch keys departures by

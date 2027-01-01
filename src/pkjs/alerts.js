@@ -226,8 +226,9 @@ function utf8Length(s) {
 /**
  * @param {{id: string, text: string, validUntil: ?number}[]} messages - A
  *   line's messages.
- * @param {number} [maxBytes] - The watch's AppMessage inbox fits one
- *   alertUpdate of about 2 KB: 1500 bytes of text leave room for the rest.
+ * @param {number} [maxBytes] - Small on purpose: the watch holds several
+ *   copies of a text while it cuts it into pages, and 1500 bytes at a time
+ *   ran its engine out of memory ("Chunk allocation: failed"). 600 by default.
  * @returns {string[]} Their texts, the message ending soonest first (usually
  *   what is happening now rather than works announced weeks ahead; no end
  *   date last), joined with "\n" into chunks of whole messages that each
@@ -235,7 +236,7 @@ function utf8Length(s) {
  *   always fits alone). Every message is in one chunk; [] without messages.
  */
 function alertChunks(messages, maxBytes) {
-	const budget = maxBytes || 1500;
+	const budget = maxBytes || 600;
 	const ordered = (messages || [])
 		.map((m, i) => ({ m: m, i: i }))
 		.sort((a, b) => {

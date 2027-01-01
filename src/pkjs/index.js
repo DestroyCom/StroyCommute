@@ -2465,6 +2465,10 @@ function pruneLastGood(trackedStops) {
 	localStorage.setItem(LAST_GOOD_KEY, JSON.stringify(kept));
 }
 
+// Number of refreshStop requests so far: only the last one is answered (the
+// watch asks for the stop on screen, one at a time).
+let latestRefresh = 0;
+
 /**
  * Handles a watch-sent `refreshStop`: one stop-monitoring request on A, or
  * two in parallel (A and B) for an A->B trip, kept to trains serving A then
@@ -2473,11 +2477,16 @@ function pruneLastGood(trackedStops) {
  *   destStopRef?: string}} request
  */
 function handleRefreshStop(request) {
+	latestRefresh += 1;
+	const refreshId = latestRefresh;
 	const destStopRef = request.destStopRef || "";
 	const tripKey = [request.stopRef, request.lineRef, destStopRef].join("|");
 	// The config this request is answered under (see configId).
 	const requestConfigId = configId;
-	const send = (state, extra) =>
+	const send = (state, extra) => {
+		// The watch has moved on to another stop, or asked again: PRIM's
+		// answer stays cached here instead of taking the watch's memory.
+		if (refreshId !== latestRefresh) return;
 		sendDepartureUpdate(
 			request.stopRef,
 			request.lineRef,
@@ -2485,6 +2494,7 @@ function handleRefreshStop(request) {
 			state,
 			Object.assign({ configId: requestConfigId }, extra || {})
 		);
+	};
 	const reply = (state, extra) => {
 		if (state === "ok") {
 			console.log("fresh times for " + tripKey + ", saved");

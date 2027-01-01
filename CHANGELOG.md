@@ -15,7 +15,8 @@ with a plain-text version to paste into the store.
 
 ### Fixes
 
-- The watch no longer freezes when you switch screens quickly right after opening the app.
+- The watch app no longer crashes or freezes from lack of memory when you switch screens quickly, in particular right after opening the app or with many disruptions on your lines.
+- Each stop now always shows once and in the order of your settings.
 
 ## [2.0.0] - 2026-11-15
 
