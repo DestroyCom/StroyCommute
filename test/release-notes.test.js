@@ -42,7 +42,7 @@ test("promote leaves Unreleased empty above the new version", () => {
 test("store text is plain", () => {
 	assert.strictEqual(
 		toStoreText("### Nouveautés\n\n- Un **truc** [nouveau](https://x.y) avec `code`.\n\n\n\n### Corrections\n\n- Fixé."),
-		"Nouveautés :\n\n• Un truc nouveau avec code.\n\nCorrections :\n\n• Fixé."
+		"Nouveautés:\n\n• Un truc nouveau avec code.\n\nCorrections:\n\n• Fixé."
 	);
 });
 
@@ -62,7 +62,7 @@ test("release body holds the entries, the store text and the commits", () => {
 		since: "v1.0.0",
 	});
 	assert.match(body, /^### Corrections\n\n- Fixé\./);
-	assert.match(body, /```text\nCorrections :\n\n• Fixé\.\n```/);
+	assert.match(body, /```text\nCorrections:\n\n• Fixé\.\n```/);
 	assert.match(body, /StroyCommute-1\.0\.1\.pbw/);
-	assert.match(body, /1 commit\(s\) depuis v1\.0\.0[\s\S]*- Fix X \(0123456\)/);
+	assert.match(body, /1 commit\(s\) since v1\.0\.0[\s\S]*- Fix X \(0123456\)/);
 });

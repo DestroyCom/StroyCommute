@@ -5,9 +5,19 @@ name: Release
 # [Unreleased] entries into this version's notes (scripts/release-notes.js),
 # builds the .pbw with the pinned Pebble SDK, commits and tags vX.Y.Z and
 # publishes a GitHub release with the .pbw and the notes, including a
-# plain-text version to paste into the appstore. Then upload that .pbw in
-# the Pebble Developer Dashboard (app > New Release): the appstore refuses a
-# version that was already used, which is why every run bumps it first.
+# plain-text version for the appstore. The appstore refuses a version that
+# was already used, which is why every run bumps it first.
+#
+# With "Publish to the Pebble appstore" ticked (the default), the `store` job
+# then uploads the .pbw and the notes, and users get the version right away.
+# Otherwise upload it by hand in the Developer Dashboard (app > New Release).
+#
+# The `store` job needs no secret: the appstore trusts this workflow's GitHub
+# OIDC token once DestroyCom/StroyCommute, release.yml and the main branch are
+# registered in Developer Dashboard > Settings > Publish from GitHub Actions.
+#
+# If only the `store` job fails, use "Re-run failed jobs": it uploads the same
+# .pbw again. A new run would bump the version once more.
 
 on:
   workflow_dispatch:
@@ -17,6 +27,10 @@ on:
         type: choice
         options: [patch, minor, major]
         default: patch
+      publish_to_store:
+        description: Publish to the Pebble appstore (visible to users right away)
+        type: boolean
+        default: true
 
 permissions:
   contents: write
@@ -28,6 +42,8 @@ concurrency:
 jobs:
   release:
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.bump.outputs.version }}
     steps:
       - name: Refuse to release from another branch than main
         if: github.ref != 'refs/heads/main'
@@ -88,11 +104,14 @@ jobs:
           SIZE=$(stat -c %s "${PBW}")
           test "${SIZE}" -le 4613734 || { echo "::error::.pbw is ${SIZE} bytes, over the 4.4 MB appstore limit"; exit 1; }
           cp "${PBW}" "StroyCommute-${VERSION}.pbw"
+          cp "${RUNNER_TEMP}/store-notes.txt" store-notes.txt
 
       - uses: actions/upload-artifact@v4
         with:
           name: StroyCommute-${{ steps.bump.outputs.version }}
-          path: StroyCommute-${{ steps.bump.outputs.version }}.pbw
+          path: |
+            StroyCommute-${{ steps.bump.outputs.version }}.pbw
+            store-notes.txt
           if-no-files-found: error
 
       - name: Push the version bump and tag
@@ -109,17 +128,65 @@ jobs:
 
       - name: Summary
         env:
+          PUBLISH: ${{ inputs.publish_to_store }}
           VERSION: ${{ steps.bump.outputs.version }}
           RELEASE_URL: ${{ github.server_url }}/${{ github.repository }}/releases/tag/v${{ steps.bump.outputs.version }}
         run: |
           {
             echo "## StroyCommute v${VERSION} is built"
             echo
-            echo "1. Download **StroyCommute-${VERSION}.pbw** from the [GitHub release](${RELEASE_URL}) (or this run's artifacts)."
-            echo "2. Open the [Developer Dashboard](https://developer.repebble.com/dashboard) > StroyCommute > **New Release**."
-            echo "3. Upload the .pbw, paste the text below as release notes, click **Create Release**."
+            if [ "${PUBLISH}" = "true" ]; then
+              echo "The \`store\` job uploads it to the appstore. [GitHub release](${RELEASE_URL})"
+            else
+              echo "1. Download **StroyCommute-${VERSION}.pbw** from the [GitHub release](${RELEASE_URL}) (or this run's artifacts)."
+              echo "2. Open the [Developer Dashboard](https://developer.repebble.com/dashboard) > StroyCommute > **New Release**."
+              echo "3. Upload the .pbw, paste the text below as release notes, click **Create Release**."
+            fi
             echo
             echo '```text'
             cat "${RUNNER_TEMP}/store-notes.txt"
             echo '```'
           } >> "${GITHUB_STEP_SUMMARY}"
+
+  # The only job that can get an appstore token, so it runs nothing but curl
+  # and jq: no checkout, no npm packages, no SDK.
+  store:
+    needs: release
+    if: inputs.publish_to_store
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: StroyCommute-${{ needs.release.outputs.version }}
+
+      # Direct API call rather than `pebble publish`, whose account check
+      # has been reported to reject GitHub tokens with a 401.
+      - name: Upload to the appstore
+        env:
+          API: https://appstore-api.repebble.com
+          APP_ID: 861a9def83ad417d89eee4cd # https://apps.repebble.com/861a9def83ad417d89eee4cd
+          VERSION: ${{ needs.release.outputs.version }}
+        run: |
+          TOKEN="$(curl -fsS -H "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
+            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=${API}" | jq -er .value)"
+          echo "::add-mask::${TOKEN}"
+          STATUS="$(curl -sS --max-time 300 -o response.json -w '%{http_code}' \
+            -H "Authorization: Bearer ${TOKEN}" \
+            --form-string "version=${VERSION}" \
+            --form-string "releaseNotes=$(cat store-notes.txt)" \
+            --form-string "isPublished=true" \
+            -F "pbwFile=@StroyCommute-${VERSION}.pbw;type=application/octet-stream" \
+            "${API}/api/dashboard/apps/${APP_ID}/releases")"
+          cat response.json
+          echo
+          case "${STATUS}" in
+            2??) echo "StroyCommute v${VERSION} is on the appstore." >> "${GITHUB_STEP_SUMMARY}" ;;
+            401 | 403)
+              echo "::error::The appstore refused this workflow (HTTP ${STATUS}): check Developer Dashboard > Settings > Publish from GitHub Actions, then re-run the failed job."
+              exit 1 ;;
+            *)
+              echo "::error::Appstore upload failed (HTTP ${STATUS}), response above."
+              exit 1 ;;
+          esac
