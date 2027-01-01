@@ -173,8 +173,9 @@ users will notice the difference.
 
 `CHANGELOG.md` is the source of the release notes: the Release workflow
 (`scripts/release-notes.js`) moves its `[Unreleased]` section under the new
-version and turns it into the GitHub release body and the plain text pasted
-into the appstore. Keeping it up to date is Claude's job, not the user's:
+version and turns it into the GitHub release body and the plain text used as
+the appstore's release notes (sent by the workflow's `store` job, or pasted by
+hand). Keeping it up to date is Claude's job, not the user's:
 
 - Every time you change something a user of the app can notice (new
   feature, behaviour change, fix, performance, permissions, settings page),
