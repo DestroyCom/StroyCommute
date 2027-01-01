@@ -149,6 +149,7 @@ pnpm lint                          # Biome
 pnpm format                        # Biome formatter
 
 pebble build                       # build the .pbw
+npm run build:test                 # build "Test StroyCommute", installs next to the store app
 pebble install --emulator emery    # run in the Pebble Time 2 emulator
 pebble install --cloudpebble       # install on a real watch (requires `pebble login`)
 pebble logs                        # live logs from watch and phone

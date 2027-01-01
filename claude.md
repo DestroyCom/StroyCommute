@@ -81,6 +81,7 @@ And the Pebble framework docs and reference:
 
 ```bash
 pebble build                       # compile
+npm run build:test                 # test version, build/StroyCommute-Test.pbw (see below)
 pebble install --emulator emery    # emulator, Pebble Time 2 (verify availability at implementation time)
 pebble install --phone <phone-ip>  # physical watch over LAN (Pebble app > Settings > Phone > Connectivity > LAN developer connection)
 pebble logs                        # live logs, embeddedjs + pkjs
@@ -91,6 +92,16 @@ npm run sync:config                # copy config/index.html into CONFIG_HTML aft
 Build from a WSL-native copy of the repo (`rsync` to `~/dev/StroyCommute`,
 excluding `node_modules`, `build` and `.prim_key`): npm writes corrupted
 files under `/mnt/d`.
+
+## Test builds
+
+Any `.pbw` handed over to try on the watch must come from
+`npm run build:test` (or CI's `StroyCommute-Test-pbw` artifact), never from a
+plain `pebble build`: it has its own UUID and the name "Test StroyCommute", so
+it installs next to the appstore app instead of replacing it, and keeps its
+settings from one test build to the next. Never change either UUID. To build a
+branch without touching it, pass a worktree of it:
+`node scripts/test-build.js <folder>`.
 
 ## Project rules
 
