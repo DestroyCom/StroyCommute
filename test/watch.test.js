@@ -855,6 +855,21 @@ test("a config that couldn't be saved whole isn't used at the next launch", asyn
 	next.restore();
 });
 
+test("a saved config unreadable at launch still shows once the phone sends the same one", async () => {
+	const storage = new Map();
+	(await started([STOP], { storage })).restore();
+	let failing = true;
+	storage.has = (key) => !(failing && key === "config1") && Map.prototype.has.call(storage, key);
+	const watch = await loadWatch({ storage });
+	assert.deepStrictEqual(watch.screen(), ["Loading..."]);
+	failing = false;
+	watch.connect();
+	for (const item of configItems([STOP])) watch.deliver(item);
+	assert.strictEqual(watch.screen()[0], "4 — Bagneux");
+	assert.strictEqual(askedFor(watch, "refreshStop"), 1);
+	watch.restore();
+});
+
 test("an unchanged config isn't written again", async () => {
 	const watch = await relaunched(configItems([STOP]));
 	const written = [];

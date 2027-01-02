@@ -694,7 +694,13 @@ const saveConfig = () => {
 /** A complete config arrived (first load or a settings change). */
 const onConfigReady = () => {
 	const unchanged = saveConfig();
-	if (unchanged && (configId === null || configId === pendingConfigId)) {
+	// No refresh timer yet: the saved config couldn't be restored at launch.
+	const restored = refreshTimer !== null;
+	if (
+		unchanged &&
+		restored &&
+		(configId === null || configId === pendingConfigId)
+	) {
 		// Already on screen, and nothing known was asked under another config:
 		// the times received or asked meanwhile stay.
 		configId = pendingConfigId;
