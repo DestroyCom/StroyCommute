@@ -8,11 +8,14 @@ with a plain-text version to paste into the store.
 
 ## [Unreleased]
 
+### Improvements
+
+- Your stops show as soon as the app opens, without waiting for the phone: only the times are left to load, and settings changed in the meantime are picked up right after.
+
 ## [2.0.1] - 2027-01-02
 
 ### Improvements
 
-- Your stops show as soon as the app opens, without waiting for the phone: only the times are left to load, and settings changed in the meantime are picked up right after.
 - Pebble plugins are now on for everyone in the Pebble app, so the settings no longer ask you to turn them on; the permission explanations shown by the Pebble app are now in English.
 - English is now the default language everywhere (settings page, plugin, alerts) when your watch or phone is in neither English nor French; French stays fully supported.
 
