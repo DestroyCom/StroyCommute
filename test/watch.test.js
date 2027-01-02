@@ -727,3 +727,147 @@ test("traffic info that couldn't be fetched isn't shown as no disruption", async
 	assert.deepStrictEqual(watch.screen().slice(0, 2), ["RER B", "Info trafic indisponible"]);
 	watch.restore();
 });
+
+// --- Config saved on the watch ---
+
+const STOP_B = { ...STOP, stopRef: "STIF:StopPoint:Q:2:", stopName: "Arcueil" };
+
+/** A launch after one that loaded `items`, the phone not reached yet. */
+async function relaunched(items, options = {}) {
+	const storage = new Map();
+	const first = await loadWatch({ storage });
+	first.connect();
+	for (const item of items) first.deliver(item);
+	first.press("back");
+	first.restore();
+	return loadWatch({ storage, ...options });
+}
+const askedFor = (watch, type) => watch.sent.filter((m) => m.itemType === type).length;
+
+test("the next launch shows the stops at once, in the right language", async () => {
+	const trip = { ...STOP, destStopRef: "STIF:StopArea:SP:1:", destStopName: "Odéon" };
+	const watch = await relaunched(configItems([trip, STOP_B]));
+	assert.deepStrictEqual(watch.screen(), ["4 — Bagneux > Odéon", "...", "Haut / Bas pour changer"]);
+	assert.strictEqual(watch.bannerColor(), "#BE418D");
+	watch.press("down");
+	assert.strictEqual(watch.screen()[0], "4 — Arcueil");
+	watch.restore();
+});
+
+test("a launch from the saved config asks for the config, then the times, not yet the alerts", async () => {
+	const watch = await relaunched(configItems([STOP]));
+	watch.advance(5000);
+	watch.connect();
+	assert.deepStrictEqual(
+		watch.sent.map((m) => m.itemType),
+		["configResendRequest", "refreshStop"]
+	);
+	for (const item of configItems([STOP])) watch.deliver(item);
+	assert.strictEqual(askedFor(watch, "refreshAlerts"), 0);
+	watch.advance(3000);
+	assert.strictEqual(askedFor(watch, "refreshAlerts"), 1);
+	watch.restore();
+});
+
+test("the phone confirming the saved config keeps the times received meanwhile", async () => {
+	const watch = await relaunched(configItems([STOP], "fr", 0, { configId: 1 }));
+	watch.connect();
+	watch.deliver({ ...OK, configId: 2 });
+	watch.advance(1600);
+	const before = watch.screen();
+	assert.ok(before.includes("3 min"));
+	// Sent twice at launch: the phone's own push and the answer to ours.
+	for (let i = 0; i < 2; i++) {
+		for (const item of configItems([STOP], "fr", 0, { configId: 2 })) watch.deliver(item);
+	}
+	assert.deepStrictEqual(watch.screen(), before);
+	assert.strictEqual(askedFor(watch, "refreshStop"), 1);
+	watch.restore();
+});
+
+test("settings changed since the last launch replace the saved stops, for good", async () => {
+	const watch = await relaunched(configItems([STOP]));
+	watch.connect();
+	for (const item of configItems([STOP_B], "en")) watch.deliver(item);
+	assert.strictEqual(watch.screen()[0], "4 — Arcueil");
+	assert.strictEqual(watch.sent.filter((m) => m.itemType === "refreshStop").at(-1).stopRef, STOP_B.stopRef);
+	watch.restore();
+	const next = await loadWatch({ storage: watch.storage });
+	assert.deepStrictEqual(next.screen(), ["4 — Arcueil", "...", "Up / Down to switch"]);
+	next.restore();
+});
+
+test("a save that changes only the API key still asks for the times again", async () => {
+	const watch = await relaunched(configItems([STOP], "fr", 0, { configId: 1 }));
+	watch.connect();
+	watch.deliver({ ...OK, state: "invalidKey", configId: 2 });
+	// Saved on the phone before the watch got config 2.
+	for (const item of configItems([STOP], "fr", 0, { configId: 3 })) watch.deliver(item);
+	assert.ok(!watch.screen().includes("Clé API invalide"));
+	assert.strictEqual(askedFor(watch, "refreshStop"), 2);
+	watch.restore();
+});
+
+test("once every stop is removed, the next launch shows none of them", async () => {
+	const watch = await relaunched(configItems([STOP]));
+	watch.connect();
+	for (const item of configItems([])) watch.deliver(item);
+	watch.restore();
+	const next = await loadWatch({ storage: watch.storage });
+	assert.deepStrictEqual(next.screen(), ["Loading..."]);
+	next.restore();
+});
+
+test("an unreadable saved config is ignored", async () => {
+	for (const text of ["{", "null", "[]", '[1,"fr",[0,0,0,0],0,0,0,[null],[]]']) {
+		const watch = await loadWatch({ storage: new Map([["config", text]]) });
+		assert.deepStrictEqual(watch.screen(), ["Loading..."], text);
+		watch.connect();
+		for (const item of configItems([STOP])) watch.deliver(item);
+		assert.strictEqual(watch.screen()[0], "4 — Bagneux");
+		watch.restore();
+	}
+});
+
+test("the saved settings apply before the phone answers (screens, followed lines, vibration)", async () => {
+	const items = configItems([STOP], "fr", 2, { itemCount: 3, screens: 0 });
+	items.push({ itemIndex: 2, itemCount: 3, itemType: "configLine", lineRef: "STIF:Line::C01743:", lineName: "RER B" });
+	const watch = await relaunched(items);
+	watch.connect();
+	watch.press("down");
+	assert.strictEqual(watch.screen()[0], "RER B");
+	watch.press("up");
+	watch.deliver(timed(watch, 3, 9));
+	watch.advance(60000);
+	watch.emit("minutechange");
+	assert.deepStrictEqual(watch.vibrations, ["double"]);
+	watch.restore();
+});
+
+test("while the saved config isn't confirmed, the phone is asked again every minute", async () => {
+	const watch = await relaunched(configItems([STOP]));
+	watch.connect();
+	watch.advance(50000);
+	assert.strictEqual(askedFor(watch, "configResendRequest"), 3); // retries spent
+	watch.advance(10000);
+	assert.strictEqual(askedFor(watch, "configResendRequest"), 4);
+	for (const item of configItems([STOP])) watch.deliver(item);
+	watch.advance(120000);
+	assert.strictEqual(askedFor(watch, "configResendRequest"), 4);
+	watch.restore();
+});
+
+test("8 trips with long names fit in one stored value", async () => {
+	// PebbleOS refuses values over 2,047 bytes, format byte included.
+	const long = Array.from({ length: 8 }, (_, i) => ({
+		stopRef: `STIF:StopArea:SP:47889${i}:`,
+		lineRef: "STIF:Line::C01727:",
+		lineName: "RER C",
+		stopName: "Saint-Quentin-en-Yvelines - Montigny-le-Bretonneux",
+		destStopRef: `STIF:StopArea:SP:41135${i}:`,
+		destStopName: "Bibliothèque François Mitterrand",
+	}));
+	const watch = await started(long);
+	assert.ok(Buffer.byteLength(watch.storage.get("config")) < 2047);
+	watch.restore();
+});

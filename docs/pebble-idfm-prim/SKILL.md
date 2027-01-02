@@ -91,6 +91,13 @@ AppMessage now carries traffic in both directions:
   Sent once on config save and again on every pkjs `ready` (from
   persisted `localStorage`). See the spec above for the full
   `configMeta`/`configStop`/`configLine` item shapes.
+  The watch keeps the last config in its own `localStorage` (key `config`,
+  compact JSON rows, PebbleOS caps a value at 2,047 bytes) and shows it at
+  launch without "Loading...". It still asks for the phone's config every
+  time: an identical one keeps what is on screen, a different one replaces
+  the saved stops and drops the replies asked under the old config. Alerts
+  and the auto-open wakeup wait for the phone's config. Bump
+  `SAVED_CONFIG_VERSION` in `src/embeddedjs/main.js` when its format changes.
 - **watch→phone (`refreshStop`)**: one item for the currently viewed
   trip, sent by embeddedjs's timer — `{itemType: "refreshStop", stopRef,
   lineRef, lineName, destStopRef?}`.

@@ -1,6 +1,6 @@
 # Privacy policy / Politique de confidentialité
 
-_Last updated / Dernière mise à jour : 2026-10-16_
+_Last updated / Dernière mise à jour : 2027-01-02_
 
 ## English
 
@@ -11,7 +11,8 @@ departures in Île-de-France. It has no server, no account and no analytics.
 
 - Your PRIM API key, the stops you follow and your settings are stored on your
   phone (in the Pebble app's local storage). The followed stops and display
-  language are also sent to your watch. The API key is never sent to the watch.
+  settings are also sent to your watch, which keeps a copy so the app opens
+  faster. The API key is never sent to the watch.
 
 **What leaves your phone, and where it goes**
 
@@ -51,9 +52,9 @@ compte, ni outil de mesure d'audience.
 **Ce qui reste sur tes appareils**
 
 - Ta clé API PRIM, les arrêts suivis et tes réglages sont enregistrés sur ton
-  téléphone (stockage local de l'application Pebble). Les arrêts suivis et la
-  langue sont aussi transmis à ta montre. La clé API n'est jamais envoyée à la
-  montre.
+  téléphone (stockage local de l'application Pebble). Les arrêts suivis et les
+  réglages d'affichage sont aussi transmis à ta montre, qui en garde une copie
+  pour s'ouvrir plus vite. La clé API n'est jamais envoyée à la montre.
 
 **Ce qui sort de ton téléphone, et où**
 

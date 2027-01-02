@@ -178,7 +178,8 @@ pebble logs                        # live logs from watch and phone
 ## Privacy
 
 - Your PRIM API key and your config stay in the Pebble app's storage on your
-  phone.
+  phone. The watch keeps a copy of your stops and display settings, never of
+  the API key.
 - Network requests only go to `prim.iledefrance-mobilites.fr` (departures, key
   check) and `data.iledefrance-mobilites.fr` (stop/line search).
 - No analytics or tracking, and no third-party server.

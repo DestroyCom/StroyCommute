@@ -11,7 +11,8 @@ import WakeUp from "pebble/wakeup";
 // The language is resolved phone-side (config page choice, or the watch's
 // own language via Pebble.getActiveWatchInfo() on "auto") and arrives in
 // configMeta. English until then -- only the boot-time "Loading..." is
-// ever shown before the first configMeta.
+// ever shown before the first configMeta, or the config saved by the
+// previous launch.
 // Functions, so only the language in use takes engine memory.
 const STRINGS = {
 	en: () => ({
@@ -73,6 +74,13 @@ const STRINGS = {
 };
 let language = "en";
 let strings = STRINGS.en();
+
+/** @param {string} code - Ignored when it isn't a STRINGS language. */
+const setLanguage = (code) => {
+	if (code === language || !STRINGS[code]) return;
+	language = code;
+	strings = STRINGS[code]();
+};
 
 /**
  * @param {string} key - A STRINGS entry.
@@ -289,6 +297,9 @@ diagPending = loadDiagLog().length > 0;
 let stops = [];
 let alertLines = [];
 let configLoaded = false;
+// False while `stops` is only what the previous launch saved: the phone may
+// have newer settings.
+let configConfirmed = false;
 // Received but not used yet: they belong to the traffic alerts.
 let schedule = { days: 0, startMinutes: 0, endMinutes: 0, timeline: false };
 // Vibrate when the next departure of the stop on screen gets this close, in
@@ -483,7 +494,7 @@ const flushOutbox = () => {
 		configRequestPending = false;
 		// The wait for the config (and the next try) starts once the request
 		// is out, however long the phone took to become reachable.
-		if (!configLoaded) {
+		if (!configConfirmed) {
 			clearConfigResendTimeout();
 			scheduleConfigResendTimeout();
 		}
@@ -529,7 +540,7 @@ const clearConfigResendTimeout = () => {
 /** Asks pkjs for a full config resend, up to MAX_CONFIG_RESENDS times. */
 const requestConfigResend = () => {
 	configResendTimer = null;
-	if (configLoaded) return;
+	if (configConfirmed) return;
 	if (configResendCount >= MAX_CONFIG_RESENDS) {
 		console.log(`config still not loaded after ${MAX_CONFIG_RESENDS} requests`);
 		return;
@@ -552,7 +563,7 @@ const requestConfigResend = () => {
  * @param {object} item - Decoded AppMessage item (itemType + fields).
  */
 const handleConfigItem = (item) => {
-	if (!configLoaded) scheduleConfigResendTimeout();
+	if (!configConfirmed) scheduleConfigResendTimeout();
 
 	if (item.itemType === "configMeta") {
 		schedule = {
@@ -561,10 +572,7 @@ const handleConfigItem = (item) => {
 			endMinutes: item.scheduleEndMinutes,
 			timeline: !!item.timelineEnabled,
 		};
-		if (item.language !== language && STRINGS[item.language]) {
-			language = item.language;
-			strings = STRINGS[language]();
-		}
+		setLanguage(item.language);
 		autoOpen = !!item.autoOpen;
 		screensMode = typeof item.screens === "number" ? item.screens : 0;
 		vibrateMinutes =
@@ -606,8 +614,117 @@ const handleConfigItem = (item) => {
 	}
 };
 
+// --- Saved config ---
+// The last config received, kept in the watch's storage so that a launch
+// shows the stops at once instead of "Loading...". The phone still sends its
+// own at every launch: that one always wins.
+// Compact rows without field names: PebbleOS refuses values over 2,047
+// bytes, and 8 trips with long names come close with them. Change
+// SAVED_CONFIG_VERSION with the format: another version is ignored.
+const SAVED_CONFIG_KEY = "config";
+const SAVED_CONFIG_VERSION = 1;
+
+/** @returns {string} The loaded config, as loadSavedConfig reads it. */
+const serializeConfig = () =>
+	JSON.stringify([
+		SAVED_CONFIG_VERSION,
+		language,
+		schedule.days,
+		schedule.startMinutes,
+		schedule.endMinutes,
+		schedule.timeline ? 1 : 0,
+		autoOpen ? 1 : 0,
+		screensMode,
+		vibrateMinutes,
+		stops.map((stop) => [
+			stop.stopRef,
+			stop.lineRef,
+			stop.lineName,
+			stop.stopName,
+			stop.lineColor,
+			stop.lineTextColor,
+			stop.destStopRef,
+			stop.destStopName,
+		]),
+		alertLines.map((line) => [line.lineRef, line.lineName]),
+	]);
+
+/**
+ * Saves the config just received, if it differs from the saved one (flash
+ * wear). One with nothing to show isn't kept: "Loading..." then fits better
+ * than telling to add stops that may just have been added.
+ * @returns {boolean} True when it was already the saved one.
+ */
+const saveConfig = () => {
+	const text = serializeConfig();
+	if (storageGet(SAVED_CONFIG_KEY) === text) return true;
+	// Removed first: if the write fails, no older config is left behind.
+	storageRemove(SAVED_CONFIG_KEY);
+	if (stops.length > 0 || alertLines.length > 0) {
+		storageSet(SAVED_CONFIG_KEY, text);
+	}
+	return false;
+};
+
+/** Loads the config saved by a previous launch, if there is a usable one. */
+const loadSavedConfig = () => {
+	const raw = storageGet(SAVED_CONFIG_KEY);
+	if (!raw) return;
+	try {
+		const saved = JSON.parse(raw);
+		if (saved[0] !== SAVED_CONFIG_VERSION) return;
+		const savedStops = saved[9].map((row) => ({
+			type: "stop",
+			stopRef: row[0],
+			lineRef: row[1],
+			lineName: row[2],
+			stopName: row[3],
+			lineColor: row[4],
+			lineTextColor: row[5],
+			destStopRef: row[6],
+			destStopName: row[7],
+		}));
+		alertLines = saved[10].map((row) => ({
+			lineRef: row[0],
+			lineName: row[1],
+		}));
+		stops = savedStops;
+		setLanguage(saved[1]);
+		schedule = {
+			days: saved[2],
+			startMinutes: saved[3],
+			endMinutes: saved[4],
+			timeline: !!saved[5],
+		};
+		autoOpen = !!saved[6];
+		screensMode = saved[7];
+		vibrateMinutes = saved[8];
+	} catch (error) {
+		console.log(`saved config ignored: ${error}`);
+		return;
+	}
+	note("saved config");
+	configLoaded = true;
+	items = buildItemList();
+	startRefreshTimer();
+	render();
+	requestRefresh(false);
+	// Traffic info and the wakeup wait for the phone's own config.
+};
+
 /** A complete config arrived (first load or a settings change). */
 const onConfigReady = () => {
+	const unchanged = saveConfig();
+	const confirmed = configConfirmed;
+	configConfirmed = true;
+	if (unchanged && (configId === null || configId === pendingConfigId)) {
+		// Already on screen, and nothing known was asked under another config:
+		// the times received or asked meanwhile stay.
+		configId = pendingConfigId;
+		if (confirmed) return; // sent twice at launch
+		afterConfigConfirmed();
+		return;
+	}
 	// A new config may have fixed the API key or the stop: forget every
 	// known state, permanent errors included (see PERMANENT_ERROR_STATES).
 	departures.clear();
@@ -616,6 +733,7 @@ const onConfigReady = () => {
 	// configId), and the new config's refresh is asked right away below.
 	configId = pendingConfigId;
 	for (const key of Array.from(pendingRefresh.keys())) clearPendingRefresh(key);
+	refreshQueue.length = 0; // may hold a stop that is gone
 	// Traffic info of lines the new config no longer watches would
 	// otherwise keep their screen until the app is closed.
 	for (const lineRef of Array.from(lineAlerts.keys())) {
@@ -629,6 +747,11 @@ const onConfigReady = () => {
 	startRefreshTimer();
 	render();
 	requestRefresh();
+	afterConfigConfirmed();
+};
+
+/** What starts only once the phone's own config is known. */
+const afterConfigConfirmed = () => {
 	requestAlertsSoon();
 	startAlertTimer();
 	run("scheduleCommuteWakeup", scheduleCommuteWakeup);
@@ -1004,12 +1127,11 @@ const handleDepartureUpdate = (item) => {
 		quotaRemaining = item.quotaRemaining;
 	}
 	const key = departureKey(item);
-	if (
-		typeof item.configId === "number" &&
-		configId !== null &&
-		item.configId !== configId
-	) {
-		return;
+	if (typeof item.configId === "number") {
+		// Still on the saved config: the first reply tells which one the phone
+		// answers under, so a later one with the same stops is noticed.
+		if (configId === null) configId = item.configId;
+		if (item.configId !== configId) return;
 	}
 	const entry = pendingRefresh.get(key);
 	const elapsed = entry
@@ -1281,6 +1403,11 @@ const startRefreshTimer = () => {
 	refreshTimer = setInterval(
 		safe("refreshTick", () => {
 			note("tick");
+			if (!configConfirmed) {
+				// Still on the saved config, retries spent: keep asking.
+				configResendCount = 0;
+				requestConfigResend();
+			}
 			requestRefresh(false);
 			render(); // the "updated N min ago" line moves on
 		}),
@@ -1795,10 +1922,9 @@ if (typeof watch !== "undefined") {
 			if (!phoneConnected()) return;
 			// The phone is back before the config ever came (the app was
 			// launched without it, and the retries may be spent): ask again.
-			if (!configLoaded) {
+			if (!configConfirmed) {
 				configResendCount = 0;
 				requestConfigResend();
-				return;
 			}
 			requestRefresh(false);
 		})
@@ -1806,6 +1932,7 @@ if (typeof watch !== "undefined") {
 }
 
 run("createView", createView);
+run("loadSavedConfig", loadSavedConfig);
 render();
 // Asks for the config right away (see requestConfigResend), then retries.
 run("bootConfigRequest", requestConfigResend);
