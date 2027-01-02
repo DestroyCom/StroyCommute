@@ -8,10 +8,6 @@ with a plain-text version to paste into the store.
 
 ## [Unreleased]
 
-### Improvements
-
-- The app no longer keeps an error log: the Diagnostics section is gone from the settings, and anything it had recorded on your watch and phone is erased.
-
 ## [2.0.1] - 2027-01-02
 
 ### Improvements

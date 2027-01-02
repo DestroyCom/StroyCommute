@@ -100,19 +100,21 @@ files under `/mnt/d`.
 hand out a plain `pebble build`: it gives the test code the appstore identity.
 
 - `npm run build:release` (used by the Release workflow): the appstore app. It
-  must not record anything about its use, not even contain the code for it, so
-  nobody can think they are being watched (the owner's decision, 2027-01-02).
-  The error journal and the Diagnostic settings are removed before building,
-  the tests run again on the result, and the build fails if any trace is left.
+  keeps the Diagnostic settings, which let users send an error report: errors
+  and launches cut short, with the last events before them. It must not
+  contain the test app's wider logging, so nobody can think they are being
+  watched (the owner's decision, 2027-01-02): that code is removed before
+  building, the tests run again on the result, and the build fails if it is
+  still there.
 - `npm run build:test` (also CI's `StroyCommute-Test-pbw` artifact): any
-  `.pbw` handed over to try on the watch. It keeps the journal, which also
-  reports crashes, and has its own UUID and the name "Test StroyCommute", so
-  it installs next to the appstore app and keeps its settings from one test
-  build to the next. Never change either UUID.
+  `.pbw` handed over to try on the watch. It follows events until the app is
+  closed, so a crash at any time is reported, and has its own UUID and the
+  name "Test StroyCommute", so it installs next to the appstore app and keeps
+  its settings from one test build to the next. Never change either UUID.
 
-New logging or diagnostic code must be marked test-only, in `src/` and in
-`config/index.html` (the syntax is at the top of the script), and its tests go
-in `test/diag*.test.js`. To build another branch's worktree, pass its folder:
+New logging beyond error reports must be marked test-only (the syntax is at
+the top of the script), and its tests go in `test/whole-session.test.js`.
+To build another branch's worktree, pass its folder:
 `node scripts/build-app.js --test <folder>`.
 
 ## Project rules

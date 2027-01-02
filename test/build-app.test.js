@@ -3,12 +3,13 @@
 const test = require("node:test");
 const assert = require("node:assert");
 const fs = require("node:fs");
+const os = require("node:os");
 const path = require("node:path");
+const { loadWatch, configItems } = require("./helpers/watch-sim.js");
 const {
 	testPackage,
 	testSettingsPage,
 	releaseSource,
-	testOnlyTrace,
 } = require("../scripts/build-app.js");
 
 const root = path.join(__dirname, "..");
@@ -52,25 +53,39 @@ test("the appstore app's source loses the test-only code", () => {
 		"	record();",
 		"	// </test-only>",
 		"note(1); // test-only",
-		"	// release-only: erase();",
-		"<!-- <test-only> -->",
-		"<p>",
-		"<!-- </test-only> -->",
 		"b();",
 	].join("\n");
-	assert.strictEqual(releaseSource(source), "a();\n	erase();\nb();");
+	assert.strictEqual(releaseSource(source), "a();\nb();");
 	assert.throws(() => releaseSource("// <test-only>\na();"));
 	assert.throws(() => releaseSource("// </test-only>"));
 });
 
-test("leftover test-only code is found in a build", () => {
-	assert.match(testOnlyTrace("x recordDiag( y"), /recordDiag/);
-	assert.strictEqual(testOnlyTrace('removeItem("stroycommuteDiag")'), null);
-});
-
-test("no test-only code outside the marked parts", () => {
-	for (const file of ["src/embeddedjs/main.js", "src/pkjs/index.js", "config/index.html"]) {
-		const source = releaseSource(fs.readFileSync(path.join(root, file), "utf8"));
-		assert.strictEqual(testOnlyTrace(source), null, file);
+test("the appstore app stops following events once startup is over", async () => {
+	const main = path.join(os.tmpdir(), `stroycommute-release-${process.pid}.js`);
+	const source = fs.readFileSync(path.join(root, "src", "embeddedjs", "main.js"), "utf8");
+	fs.writeFileSync(main, releaseSource(source));
+	const storage = new Map();
+	const launch = async () => {
+		const watch = await loadWatch({ storage, main });
+		watch.connect();
+		for (const item of configItems([])) watch.deliver(item);
+		return watch;
+	};
+	try {
+		const first = await launch();
+		first.press("down");
+		first.advance(1000);
+		assert.match(storage.get("diagTrail"), /btn down/);
+		first.advance(20000);
+		assert.ok(!storage.has("diagTrail"));
+		first.press("down");
+		first.advance(2000);
+		assert.ok(!storage.has("diagTrail"));
+		first.restore(); // closed without Back, long after startup
+		const second = await launch();
+		assert.ok(!second.sent.some((m) => m.itemType === "diagReport"));
+		second.restore();
+	} finally {
+		fs.unlinkSync(main);
 	}
 });

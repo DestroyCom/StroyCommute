@@ -247,6 +247,18 @@ test("saving the settings drops the saved times of trips no longer tracked", () 
 	phone.restore();
 });
 
+test("a watch diagnostic report lands in the journal shown by the settings page", () => {
+	const phone = withConfig();
+	phone.fromWatch({
+		itemType: "diagReport",
+		diagText: JSON.stringify([{ t: 5, w: "render", m: "TypeError: call: not a function" }]),
+	});
+	phone.fire("showConfiguration", {});
+	const html = Buffer.from(phone.opened.split("base64,")[1], "base64").toString("utf8");
+	assert.match(html, /window\.__diagLog = \[\{"t":5,"src":"watch","w":"render"/);
+	phone.restore();
+});
+
 test("replies carry the departure times, and the config the watch colors and vibration", () => {
 	const config = { ...CONFIG, vibrateMinutes: 3, trackedStops: [{ ...STOP, lineColor: "#FFCE00", lineTextColor: "#FFFFFF" }] };
 	const phone = loadPhone({ storage: new Map([["stroycommuteConfig", JSON.stringify(config)]]) });

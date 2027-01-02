@@ -3,18 +3,19 @@
 //   node scripts/build-app.js [project folder]         -> build/StroyCommute.pbw
 //   node scripts/build-app.js --test [project folder]  -> build/StroyCommute-Test.pbw
 //
-// - The appstore app records nothing about its use: the test-only code (error
-//   journal, trail of recent events, Diagnostic settings) is removed before
-//   building, and the build fails if any is left in the .pbw.
-// - The test app keeps it, and has its own UUID and name so it installs next
-//   to the appstore app instead of replacing it. The phone keeps settings per
-//   UUID: TEST_UUID must never change, or every test build would start
-//   unconfigured again.
+// - The appstore app has the Diagnostic settings, so users can send an error
+//   report: errors, and launches cut short, with the last events before them.
+//   The test-only code is removed before building, and the build fails if it
+//   is still in the .pbw.
+// - The test app keeps that code: it follows events until the app is closed,
+//   to report crashes long after startup too. It has its own UUID and name,
+//   so it installs next to the appstore app instead of replacing it. The
+//   phone keeps settings per UUID: TEST_UUID must never change, or every test
+//   build would start unconfigured again.
 //
-// Code is marked in the sources (src/, config/index.html) with:
-//   // <test-only> ... // </test-only>   whole lines, any comment style
+// Test-only code is marked in MARKED_FILES with:
+//   // <test-only> ... // </test-only>   whole lines
 //   some code; // test-only              that line
-//   // release-only: some code;          commented out in the test app
 //
 // The build runs in a temporary copy, which a plain `pebble build` doesn't:
 // that one gives the test code the appstore identity, never hand it out.
@@ -27,17 +28,11 @@ const TEST_UUID = "5daea657-e799-4537-a73f-838d8f9d4519";
 // "Test" first: the watch menu cuts the name after about 14 characters.
 const TEST_NAME = "Test StroyCommute";
 
-const MARKED_FILES = [
-	"src/embeddedjs/main.js",
-	"src/pkjs/index.js",
-	"config/index.html",
-];
-const TEST_ONLY_FILES = ["src/pkjs/diag.js", /^test\/diag.*\.test\.js$/];
-const TEST_ONLY_MESSAGE_KEYS = ["diagText"];
-// What the appstore app may still name: the keys older versions stored their
-// journal under, to erase them.
-const ERASED_KEYS = /stroycommuteDiag|diagLog|diagSession|diagTrail/g;
-const TEST_ONLY_TRACES = /.{0,40}(?:diag|previousLaunch|btn down|test-only).{0,40}/i;
+const MARKED_FILES = ["src/embeddedjs/main.js"];
+// Tests of the test-only code.
+const TEST_ONLY_TESTS = "test/whole-session.test.js";
+// A string of the test-only code, as found in a built .pbw.
+const TEST_ONLY_TRACE = "closed without Back";
 
 /** @returns {object} package.json's content with the test identity. */
 function testPackage(pkg) {
@@ -46,14 +41,6 @@ function testPackage(pkg) {
 		displayName: TEST_NAME,
 		pebble: { ...pkg.pebble, displayName: TEST_NAME, uuid: TEST_UUID },
 	};
-}
-
-/** @returns {object} package.json's content without the test-only keys. */
-function releasePackage(pkg) {
-	const messageKeys = pkg.pebble.messageKeys.filter(
-		(key) => !TEST_ONLY_MESSAGE_KEYS.includes(key)
-	);
-	return { ...pkg, pebble: { ...pkg.pebble, messageKeys } };
 }
 
 /**
@@ -80,17 +67,11 @@ function releaseSource(source) {
 			if (inside) throw new Error(`Nested: ${line.trim()}`);
 			inside = true;
 		} else if (!inside && !/\/\/ test-only\s*$/.test(line)) {
-			kept.push(line.replace(/^(\s*)\/\/ release-only: /, "$1"));
+			kept.push(line);
 		}
 	}
 	if (inside) throw new Error("<test-only> without its </test-only>");
 	return kept.join("\n");
-}
-
-/** @returns {?string} The first trace of test-only code in `text`, if any. */
-function testOnlyTrace(text) {
-	const found = text.replace(ERASED_KEYS, "").match(TEST_ONLY_TRACES);
-	return found && found[0];
 }
 
 function build(project, isTest) {
@@ -104,26 +85,21 @@ function build(project, isTest) {
 		const full = path.join(copy, file);
 		fs.writeFileSync(full, change(fs.readFileSync(full, "utf8")));
 	};
-	const editPackage = (change) =>
-		edit("package.json", (text) =>
-			JSON.stringify(change(JSON.parse(text)), null, "\t")
-		);
-	const isTestOnly = (file) =>
-		TEST_ONLY_FILES.some((f) => (f instanceof RegExp ? f.test(file) : f === file));
 	try {
 		// Tracked and new files, uncommitted changes included, ignored ones not.
 		const files = git("ls-files", "-z", "-co", "--exclude-standard")
 			.split("\0")
 			.filter((file) => file && fs.existsSync(path.join(project, file)))
-			.filter((file) => isTest || !isTestOnly(file));
+			.filter((file) => isTest || file !== TEST_ONLY_TESTS);
 		for (const file of files)
 			fs.cpSync(path.join(project, file), path.join(copy, file));
 
 		if (isTest) {
-			editPackage(testPackage);
+			edit("package.json", (text) =>
+				JSON.stringify(testPackage(JSON.parse(text)), null, "\t")
+			);
 			edit("src/pkjs/index.js", (text) => testSettingsPage(text, revision));
 		} else {
-			editPackage(releasePackage);
 			for (const file of MARKED_FILES) edit(file, releaseSource);
 		}
 
@@ -131,8 +107,7 @@ function build(project, isTest) {
 		if (!isTest) {
 			// This code differs from the repo's: it gets its own test run (after
 			// the build, which installs the npm packages).
-			for (const args of [["--test"], ["scripts/check-config-script.js"]])
-				execFileSync(process.execPath, args, { cwd: copy, stdio: "inherit" });
+			execFileSync(process.execPath, ["--test"], { cwd: copy, stdio: "inherit" });
 		}
 
 		const pbw = path.join(
@@ -145,9 +120,8 @@ function build(project, isTest) {
 				encoding: "latin1",
 				maxBuffer: 64 * 1024 * 1024,
 			});
-		const trace = testOnlyTrace(unzip());
-		if (!isTest && trace)
-			throw new Error(`Test-only code left in the .pbw: ${trace}`);
+		if (unzip().includes(TEST_ONLY_TRACE) !== isTest)
+			throw new Error(`Test-only code ${isTest ? "missing from" : "left in"} the .pbw`);
 		const { uuid } = JSON.parse(unzip("appinfo.json"));
 		if ((uuid === TEST_UUID) !== isTest) throw new Error(`Wrong UUID: ${uuid}`);
 
@@ -174,5 +148,4 @@ module.exports = {
 	testPackage,
 	testSettingsPage,
 	releaseSource,
-	testOnlyTrace,
 };
