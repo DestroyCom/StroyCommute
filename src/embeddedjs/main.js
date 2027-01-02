@@ -2,7 +2,7 @@ import Message from "pebble/message";
 import Vibes from "pebble/vibes";
 import WakeUp from "pebble/wakeup";
 
-// Engine memory is this file's scarcest resource: 2,560 slots in all
+// Engine memory is this file's scarcest resource: 2,688 slots in all
 // (src/c/mdbl.c), most of them taken by the code itself. Hence arrow
 // functions at the top level: a `function` declaration also creates a
 // prototype object, 3 slots more for each (measured in the emery emulator).
@@ -11,7 +11,8 @@ import WakeUp from "pebble/wakeup";
 // The language is resolved phone-side (config page choice, or the watch's
 // own language via Pebble.getActiveWatchInfo() on "auto") and arrives in
 // configMeta. English until then -- only the boot-time "Loading..." is
-// ever shown before the first configMeta.
+// ever shown before the first configMeta, or the config saved by the
+// previous launch.
 // Functions, so only the language in use takes engine memory.
 const STRINGS = {
 	en: () => ({
@@ -74,6 +75,13 @@ const STRINGS = {
 let language = "en";
 let strings = STRINGS.en();
 
+/** @param {string} code - Ignored when it isn't a STRINGS language. */
+const setLanguage = (code) => {
+	if (code === language || !STRINGS[code]) return;
+	language = code;
+	strings = STRINGS[code]();
+};
+
 /**
  * @param {string} key - A STRINGS entry.
  * @param {number|string} [n] - Replaces "{n}" in the string, if any.
@@ -109,7 +117,8 @@ const trail = [];
 // The trail is also saved in storage during startup (see markSession):
 // a launch cut short there is reported at the next one with what it was
 // doing. A second at most between writes, and none once the launch got
-// to "ok" (flash wear): a crash after that isn't detected anyway.
+// to "ok" (flash wear): a crash after that isn't detected anyway. The test
+// app goes on until it is closed (test-only lines, see scripts/build-app.js).
 const DIAG_TRAIL_KEY = "diagTrail";
 const TRAIL_SAVE_DELAY_MS = 1000;
 let trailSaved = true; // while startup lasts, false = a save is scheduled
@@ -145,12 +154,17 @@ const storageGet = (key) => {
 	}
 };
 
-/** localStorage write that never throws (diagnostics must not crash the app). */
+/**
+ * localStorage write that never throws (diagnostics must not crash the app).
+ * @returns {boolean} False when it failed.
+ */
 const storageSet = (key, value) => {
 	try {
 		localStorage.setItem(key, value);
+		return true;
 	} catch (error) {
 		console.log(`storage write failed for ${key}: ${error}`);
+		return false;
 	}
 };
 
@@ -255,10 +269,16 @@ const run = (where, fn, fallback) => {
 // restarted.
 const SESSION_OK_DELAY_MS = 20000;
 const previousSession = storageGet(DIAG_SESSION_KEY);
-if (previousSession === "boot" || previousSession === "ready") {
+let cutShort = previousSession === "boot" || previousSession === "ready";
+let otherCause = "closed while loading";
+// <test-only>
+if (previousSession === "ok") cutShort = true;
+otherCause = "closed without Back";
+// </test-only>
+if (cutShort) {
 	recordDiag(
 		"previousLaunch",
-		`stopped at "${previousSession}" (crash, freeze, or closed while loading)`,
+		`stopped at "${previousSession}" (crash, freeze, or ${otherCause})`,
 		"",
 		storageGet(DIAG_TRAIL_KEY) || ""
 	);
@@ -271,7 +291,9 @@ const markSession = (stage) => {
 	if (sessionStage === stage) return;
 	sessionStage = stage;
 	storageSet(DIAG_SESSION_KEY, stage);
-	if ((stage === "ok" || stage === "exit") && trailSaved !== null) {
+	let trailOver = stage === "ok" || stage === "exit";
+	trailOver = stage === "exit"; // test-only
+	if (trailOver && trailSaved !== null) {
 		// Startup over: the trail is no longer saved, nor kept.
 		trailSaved = null;
 		if (trailSaveTimer !== null) clearTimeout(trailSaveTimer);
@@ -289,6 +311,9 @@ diagPending = loadDiagLog().length > 0;
 let stops = [];
 let alertLines = [];
 let configLoaded = false;
+// False while `stops` is only what the previous launch saved: the phone may
+// have newer settings.
+let configConfirmed = false;
 // Received but not used yet: they belong to the traffic alerts.
 let schedule = { days: 0, startMinutes: 0, endMinutes: 0, timeline: false };
 // Vibrate when the next departure of the stop on screen gets this close, in
@@ -483,7 +508,7 @@ const flushOutbox = () => {
 		configRequestPending = false;
 		// The wait for the config (and the next try) starts once the request
 		// is out, however long the phone took to become reachable.
-		if (!configLoaded) {
+		if (!configConfirmed) {
 			clearConfigResendTimeout();
 			scheduleConfigResendTimeout();
 		}
@@ -529,7 +554,7 @@ const clearConfigResendTimeout = () => {
 /** Asks pkjs for a full config resend, up to MAX_CONFIG_RESENDS times. */
 const requestConfigResend = () => {
 	configResendTimer = null;
-	if (configLoaded) return;
+	if (configConfirmed) return;
 	if (configResendCount >= MAX_CONFIG_RESENDS) {
 		console.log(`config still not loaded after ${MAX_CONFIG_RESENDS} requests`);
 		return;
@@ -552,7 +577,7 @@ const requestConfigResend = () => {
  * @param {object} item - Decoded AppMessage item (itemType + fields).
  */
 const handleConfigItem = (item) => {
-	if (!configLoaded) scheduleConfigResendTimeout();
+	if (!configConfirmed) scheduleConfigResendTimeout();
 
 	if (item.itemType === "configMeta") {
 		schedule = {
@@ -561,10 +586,7 @@ const handleConfigItem = (item) => {
 			endMinutes: item.scheduleEndMinutes,
 			timeline: !!item.timelineEnabled,
 		};
-		if (item.language !== language && STRINGS[item.language]) {
-			language = item.language;
-			strings = STRINGS[language]();
-		}
+		setLanguage(item.language);
 		autoOpen = !!item.autoOpen;
 		screensMode = typeof item.screens === "number" ? item.screens : 0;
 		vibrateMinutes =
@@ -606,29 +628,115 @@ const handleConfigItem = (item) => {
 	}
 };
 
+// --- Saved config ---
+// The last config received, kept in the watch's storage so that a launch
+// shows the stops at once instead of "Loading...". The phone still sends its
+// own at every launch: that one always wins.
+// One small value per stop or line ("config1"...), its fields joined by
+// "\n", then the settings ("config0"), written last: the others count only
+// with it. Never one JSON of it all: building it ran the engine out of memory
+// at startup with 8 trips (emery emulator), and storage needs a native buffer
+// of each value's size, with about 2 KB left there.
+const SAVED_CONFIG_KEY = "config";
+// To change with the format: a config saved under another one is ignored.
+const SAVED_CONFIG_VERSION = "1";
+
+/**
+ * Saves what differs from the saved config (flash wear). One with nothing to
+ * show isn't kept: "Loading..." then fits better than telling to add stops
+ * that may just have been added.
+ * @returns {boolean} True when it was already the saved one.
+ */
+const saveConfig = () => {
+	/**
+	 * @param {number} index - 0 for the settings, then the stops, then the lines.
+	 * @returns {string} That part of the loaded config, as stored.
+	 */
+	const savedConfigPart = (index) => {
+		if (index === 0) {
+			return [
+				SAVED_CONFIG_VERSION,
+				stops.length,
+				alertLines.length,
+				language,
+				schedule.days,
+				schedule.startMinutes,
+				schedule.endMinutes,
+				schedule.timeline ? 1 : 0,
+				autoOpen ? 1 : 0,
+				screensMode,
+				vibrateMinutes,
+			].join("\n");
+		}
+		if (index > stops.length) {
+			const line = alertLines[index - 1 - stops.length];
+			return [line.lineRef, line.lineName].join("\n");
+		}
+		const stop = stops[index - 1];
+		return [
+			stop.stopRef,
+			stop.lineRef,
+			stop.lineName,
+			stop.stopName,
+			stop.lineColor,
+			stop.lineTextColor,
+			stop.destStopRef,
+			stop.destStopName,
+		].join("\n");
+	};
+
+	const count = stops.length + alertLines.length;
+	let same = true;
+	let saved = count > 0;
+	// The settings last (index 0), once every other part is there.
+	for (let index = count; index >= 0; index--) {
+		const key = SAVED_CONFIG_KEY + index;
+		const part = savedConfigPart(index);
+		if (storageGet(key) === part) continue;
+		if (same) storageRemove(`${SAVED_CONFIG_KEY}0`);
+		same = false;
+		if (saved) saved = storageSet(key, part);
+	}
+	return same;
+};
+
 /** A complete config arrived (first load or a settings change). */
 const onConfigReady = () => {
-	// A new config may have fixed the API key or the stop: forget every
-	// known state, permanent errors included (see PERMANENT_ERROR_STATES).
-	departures.clear();
-	pendingAlerts.clear();
-	// Requests asked under the old config: their replies are dropped (see
-	// configId), and the new config's refresh is asked right away below.
-	configId = pendingConfigId;
-	for (const key of Array.from(pendingRefresh.keys())) clearPendingRefresh(key);
-	// Traffic info of lines the new config no longer watches would
-	// otherwise keep their screen until the app is closed.
-	for (const lineRef of Array.from(lineAlerts.keys())) {
-		const watched =
-			stops.some((stop) => stop.lineRef === lineRef) ||
-			alertLines.some((line) => line.lineRef === lineRef);
-		if (!watched) lineAlerts.delete(lineRef);
+	const unchanged = saveConfig();
+	// No refresh timer yet: the saved config couldn't be restored at launch.
+	const restored = refreshTimer !== null;
+	if (
+		unchanged &&
+		restored &&
+		(configId === null || configId === pendingConfigId)
+	) {
+		// Already on screen, and nothing known was asked under another config:
+		// the times received or asked meanwhile stay.
+		configId = pendingConfigId;
+		if (configConfirmed) return; // sent twice at launch
+	} else {
+		// A new config may have fixed the API key or the stop: forget every
+		// known state, permanent errors included (see PERMANENT_ERROR_STATES).
+		departures.clear();
+		pendingAlerts.clear();
+		// Requests asked under the old config: their replies are dropped (see
+		// configId), and the new config's refresh is asked right away below.
+		configId = pendingConfigId;
+		for (const key of Array.from(pendingRefresh.keys()))
+			clearPendingRefresh(key);
+		refreshQueue.length = 0; // may hold a stop that is gone
+		// Traffic info of lines the new config no longer watches would
+		// otherwise keep their screen until the app is closed.
+		for (const lineRef of Array.from(lineAlerts.keys())) {
+			if (!isWatchedLine(lineRef)) lineAlerts.delete(lineRef);
+		}
+		items = buildItemList();
+		if (selectedIndex >= items.length) selectedIndex = 0;
+		startRefreshTimer();
+		render();
+		requestRefresh();
 	}
-	items = buildItemList();
-	if (selectedIndex >= items.length) selectedIndex = 0;
-	startRefreshTimer();
-	render();
-	requestRefresh();
+	configConfirmed = true;
 	requestAlertsSoon();
 	startAlertTimer();
 	run("scheduleCommuteWakeup", scheduleCommuteWakeup);
@@ -1004,12 +1112,11 @@ const handleDepartureUpdate = (item) => {
 		quotaRemaining = item.quotaRemaining;
 	}
 	const key = departureKey(item);
-	if (
-		typeof item.configId === "number" &&
-		configId !== null &&
-		item.configId !== configId
-	) {
-		return;
+	if (typeof item.configId === "number") {
+		// Still on the saved config: the first reply tells which one the phone
+		// answers under, so a later one with the same stops is noticed.
+		if (configId === null) configId = item.configId;
+		if (item.configId !== configId) return;
 	}
 	const entry = pendingRefresh.get(key);
 	const elapsed = entry
@@ -1281,6 +1388,11 @@ const startRefreshTimer = () => {
 	refreshTimer = setInterval(
 		safe("refreshTick", () => {
 			note("tick");
+			if (!configConfirmed) {
+				// Still on the saved config, retries spent: keep asking.
+				configResendCount = 0;
+				requestConfigResend();
+			}
 			requestRefresh(false);
 			render(); // the "updated N min ago" line moves on
 		}),
@@ -1595,7 +1707,7 @@ const application = new Application(null, {
 // Piu only routes button presses to a focused container's Behavior.
 application.focus();
 
-// Contents of the screen, created once by createView().
+// Contents of the screen, created once below.
 const view = {};
 
 // Where each part goes, as [top, horizontal inset]: Emery's 200x228
@@ -1626,36 +1738,39 @@ const LAYOUT = ROUND
 			body: [48, 6, 150],
 		};
 
-/** @returns {Label} A hidden single-line label at LAYOUT[name]. */
-const label = (name, style) => {
-	const [top, inset] = LAYOUT[name];
-	const content = new Label(null, {
-		top: top,
-		left: inset,
-		right: inset,
-		style: style,
-		string: "",
-	});
-	content.visible = false;
-	return content;
-};
+// Creates the contents. Here and for the saved config at the end of the file,
+// what only serves at startup lives in a function nothing refers to
+// afterwards: the engine gets its memory back.
+run("createView", () => {
+	/** @returns {Label} A hidden single-line label at LAYOUT[name]. */
+	const label = (name, style) => {
+		const [top, inset] = LAYOUT[name];
+		const content = new Label(null, {
+			top: top,
+			left: inset,
+			right: inset,
+			style: style,
+			string: "",
+		});
+		content.visible = false;
+		return content;
+	};
 
-/** @returns {Text} A hidden two-line text (Label doesn't wrap). */
-const text = (name, style) => {
-	const [top, inset] = LAYOUT[name];
-	const content = new Text(null, {
-		top: top,
-		left: inset,
-		right: inset,
-		height: 44,
-		style: style,
-		string: "",
-	});
-	content.visible = false;
-	return content;
-};
+	/** @returns {Text} A hidden two-line text (Label doesn't wrap). */
+	const text = (name, style) => {
+		const [top, inset] = LAYOUT[name];
+		const content = new Text(null, {
+			top: top,
+			left: inset,
+			right: inset,
+			height: 44,
+			style: style,
+			string: "",
+		});
+		content.visible = false;
+		return content;
+	};
 
-const createView = () => {
 	view.banner = new Container(null, {
 		left: 0,
 		right: 0,
@@ -1710,7 +1825,7 @@ const createView = () => {
 		],
 	});
 	application.add(root);
-};
+});
 
 // What each content currently shows, so applyScreen only touches changes.
 const shown = {};
@@ -1795,17 +1910,68 @@ if (typeof watch !== "undefined") {
 			if (!phoneConnected()) return;
 			// The phone is back before the config ever came (the app was
 			// launched without it, and the retries may be spent): ask again.
-			if (!configLoaded) {
+			if (!configConfirmed) {
 				configResendCount = 0;
 				requestConfigResend();
-				return;
 			}
 			requestRefresh(false);
 		})
 	);
 }
 
-run("createView", createView);
+// Loads the config saved by a previous launch, if there is a whole one.
+run("loadSavedConfig", () => {
+	/** @returns {?string[]} The fields of a saved part, null unless `size` of them. */
+	const loadConfigPart = (index, size) => {
+		const fields = (storageGet(SAVED_CONFIG_KEY + index) || "").split("\n");
+		return fields.length === size ? fields : null;
+	};
+
+	const meta = loadConfigPart(0, 11);
+	if (!meta || meta[0] !== SAVED_CONFIG_VERSION) return;
+	const stopCount = Number(meta[1]);
+	const count = stopCount + Number(meta[2]);
+	const savedStops = [];
+	const savedLines = [];
+	for (let index = 1; index <= count; index++) {
+		const part = loadConfigPart(index, index > stopCount ? 2 : 8);
+		if (!part) return;
+		if (index > stopCount) {
+			savedLines.push({ lineRef: part[0], lineName: part[1] });
+			continue;
+		}
+		savedStops.push({
+			type: "stop",
+			stopRef: part[0],
+			lineRef: part[1],
+			lineName: part[2],
+			stopName: part[3],
+			lineColor: part[4],
+			lineTextColor: part[5],
+			destStopRef: part[6],
+			destStopName: part[7],
+		});
+	}
+	stops = savedStops;
+	alertLines = savedLines;
+	setLanguage(meta[3]);
+	schedule = {
+		days: Number(meta[4]),
+		startMinutes: Number(meta[5]),
+		endMinutes: Number(meta[6]),
+		timeline: meta[7] === "1",
+	};
+	autoOpen = meta[8] === "1";
+	screensMode = Number(meta[9]);
+	vibrateMinutes = Number(meta[10]);
+	note("saved config");
+	configLoaded = true;
+	items = buildItemList();
+	startRefreshTimer();
+	render();
+	requestRefresh(false);
+	// Traffic info and the wakeup wait for the phone's own config.
+});
 render();
 // Asks for the config right away (see requestConfigResend), then retries.
 run("bootConfigRequest", requestConfigResend);

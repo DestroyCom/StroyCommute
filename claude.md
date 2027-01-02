@@ -80,7 +80,9 @@ And the Pebble framework docs and reference:
 ## Commands
 
 ```bash
-pebble build                       # compile
+pebble build                       # compile, for the emulator only
+npm run build:test                 # test app, build/StroyCommute-Test.pbw (see "Builds")
+npm run build:release              # appstore app, build/StroyCommute.pbw
 pebble install --emulator emery    # emulator, Pebble Time 2 (verify availability at implementation time)
 pebble install --phone <phone-ip>  # physical watch over LAN (Pebble app > Settings > Phone > Connectivity > LAN developer connection)
 pebble logs                        # live logs, embeddedjs + pkjs
@@ -91,6 +93,29 @@ npm run sync:config                # copy config/index.html into CONFIG_HTML aft
 Build from a WSL-native copy of the repo (`rsync` to `~/dev/StroyCommute`,
 excluding `node_modules`, `build` and `.prim_key`): npm writes corrupted
 files under `/mnt/d`.
+
+## Builds: appstore app and test app
+
+`scripts/build-app.js` makes both, from a temporary copy of the repo. Never
+hand out a plain `pebble build`: it gives the test code the appstore identity.
+
+- `npm run build:release` (used by the Release workflow): the appstore app. It
+  keeps the Diagnostic settings, which let users send an error report: errors
+  and launches cut short, with the last events before them. It must not
+  contain the test app's wider logging, so nobody can think they are being
+  watched (the owner's decision, 2027-01-02): that code is removed before
+  building, the tests run again on the result, and the build fails if it is
+  still there.
+- `npm run build:test` (also CI's `StroyCommute-Test-pbw` artifact): any
+  `.pbw` handed over to try on the watch. It follows events until the app is
+  closed, so a crash at any time is reported, and has its own UUID and the
+  name "Test StroyCommute", so it installs next to the appstore app and keeps
+  its settings from one test build to the next. Never change either UUID.
+
+New logging beyond error reports must be marked test-only (the syntax is at
+the top of the script), and its tests go in `test/whole-session.test.js`.
+To build another branch's worktree, pass its folder:
+`node scripts/build-app.js --test <folder>`.
 
 ## Project rules
 
