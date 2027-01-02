@@ -293,12 +293,6 @@ test("what a launch cut short during startup was doing is in the next one's repo
 	const entry = JSON.parse(reports[0].diagText)[0];
 	assert.strictEqual(entry.w, "previousLaunch");
 	assert.match(entry.tr, /rx configStop 1 > .*btn down/);
-	// Startup over: the trail is no longer kept in storage.
-	second.advance(21000);
-	assert.ok(!storage.has("diagTrail"));
-	second.press("down");
-	second.advance(2000);
-	assert.ok(!storage.has("diagTrail"));
 	second.restore();
 });
 

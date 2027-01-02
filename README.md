@@ -148,7 +148,9 @@ pnpm install                       # dev tooling + applies patches/ via patch-pa
 pnpm lint                          # Biome
 pnpm format                        # Biome formatter
 
-pebble build                       # build the .pbw
+npm run build:release              # build the appstore app
+npm run build:test                 # build "Test StroyCommute", installs next to the store app
+pebble build                       # quick build for the emulator
 pebble install --emulator emery    # run in the Pebble Time 2 emulator
 pebble install --cloudpebble       # install on a real watch (requires `pebble login`)
 pebble logs                        # live logs from watch and phone
