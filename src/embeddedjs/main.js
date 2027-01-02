@@ -117,7 +117,8 @@ const trail = [];
 // The trail is also saved in storage during startup (see markSession):
 // a launch cut short there is reported at the next one with what it was
 // doing. A second at most between writes, and none once the launch got
-// to "ok" (flash wear): a crash after that isn't detected anyway.
+// to "ok" (flash wear): a crash after that isn't detected anyway. The test
+// app goes on until it is closed (test-only lines, see scripts/build-app.js).
 const DIAG_TRAIL_KEY = "diagTrail";
 const TRAIL_SAVE_DELAY_MS = 1000;
 let trailSaved = true; // while startup lasts, false = a save is scheduled
@@ -268,10 +269,16 @@ const run = (where, fn, fallback) => {
 // restarted.
 const SESSION_OK_DELAY_MS = 20000;
 const previousSession = storageGet(DIAG_SESSION_KEY);
-if (previousSession === "boot" || previousSession === "ready") {
+let cutShort = previousSession === "boot" || previousSession === "ready";
+let otherCause = "closed while loading";
+// <test-only>
+if (previousSession === "ok") cutShort = true;
+otherCause = "closed without Back";
+// </test-only>
+if (cutShort) {
 	recordDiag(
 		"previousLaunch",
-		`stopped at "${previousSession}" (crash, freeze, or closed while loading)`,
+		`stopped at "${previousSession}" (crash, freeze, or ${otherCause})`,
 		"",
 		storageGet(DIAG_TRAIL_KEY) || ""
 	);
@@ -284,7 +291,9 @@ const markSession = (stage) => {
 	if (sessionStage === stage) return;
 	sessionStage = stage;
 	storageSet(DIAG_SESSION_KEY, stage);
-	if ((stage === "ok" || stage === "exit") && trailSaved !== null) {
+	let trailOver = stage === "ok" || stage === "exit";
+	trailOver = stage === "exit"; // test-only
+	if (trailOver && trailSaved !== null) {
 		// Startup over: the trail is no longer saved, nor kept.
 		trailSaved = null;
 		if (trailSaveTimer !== null) clearTimeout(trailSaveTimer);
