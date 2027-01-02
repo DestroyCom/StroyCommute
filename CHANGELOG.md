@@ -8,6 +8,8 @@ with a plain-text version to paste into the store.
 
 ## [Unreleased]
 
+## [2.0.1] - 2027-01-02
+
 ### Improvements
 
 - Your stops show as soon as the app opens, without waiting for the phone: only the times are left to load, and settings changed in the meantime are picked up right after.
