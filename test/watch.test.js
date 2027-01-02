@@ -818,15 +818,51 @@ test("once every stop is removed, the next launch shows none of them", async () 
 	next.restore();
 });
 
-test("an unreadable saved config is ignored", async () => {
-	for (const text of ["{", "null", "[]", '[1,"fr",[0,0,0,0],0,0,0,[null],[]]']) {
-		const watch = await loadWatch({ storage: new Map([["config", text]]) });
-		assert.deepStrictEqual(watch.screen(), ["Loading..."], text);
+test("a saved config with a part missing or from another format is ignored", async () => {
+	const saved = new Map();
+	(await started([STOP, STOP_B], { storage: saved })).restore();
+	const broken = [
+		(storage) => storage.delete("config2"),
+		(storage) => storage.set("config1", "?"),
+		(storage) => storage.set("config0", "?"),
+		(storage) => storage.set("config0", `0${storage.get("config0").slice(1)}`),
+	];
+	for (const breakIt of broken) {
+		const storage = new Map(saved);
+		breakIt(storage);
+		const watch = await loadWatch({ storage });
+		assert.deepStrictEqual(watch.screen(), ["Loading..."], String(breakIt));
 		watch.connect();
 		for (const item of configItems([STOP])) watch.deliver(item);
 		assert.strictEqual(watch.screen()[0], "4 — Bagneux");
 		watch.restore();
 	}
+});
+
+test("a config that couldn't be saved whole isn't used at the next launch", async () => {
+	const watch = await relaunched(configItems([STOP, STOP_B]));
+	const write = globalThis.localStorage.setItem;
+	globalThis.localStorage.setItem = (key, value) => {
+		if (key === "config2") throw new Error("key-value error");
+		write(key, value);
+	};
+	watch.connect();
+	for (const item of configItems([STOP_B, STOP])) watch.deliver(item);
+	assert.strictEqual(watch.screen()[0], "4 — Arcueil");
+	watch.restore();
+	const next = await loadWatch({ storage: watch.storage });
+	assert.deepStrictEqual(next.screen(), ["Loading..."]);
+	next.restore();
+});
+
+test("an unchanged config isn't written again", async () => {
+	const watch = await relaunched(configItems([STOP]));
+	const written = [];
+	globalThis.localStorage.setItem = (key) => written.push(key);
+	watch.connect();
+	for (const item of configItems([STOP])) watch.deliver(item);
+	assert.deepStrictEqual(written.filter((key) => key.startsWith("config")), []);
+	watch.restore();
 });
 
 test("the saved settings apply before the phone answers (screens, followed lines, vibration)", async () => {
@@ -854,20 +890,5 @@ test("while the saved config isn't confirmed, the phone is asked again every min
 	for (const item of configItems([STOP])) watch.deliver(item);
 	watch.advance(120000);
 	assert.strictEqual(askedFor(watch, "configResendRequest"), 4);
-	watch.restore();
-});
-
-test("8 trips with long names fit in one stored value", async () => {
-	// PebbleOS refuses values over 2,047 bytes, format byte included.
-	const long = Array.from({ length: 8 }, (_, i) => ({
-		stopRef: `STIF:StopArea:SP:47889${i}:`,
-		lineRef: "STIF:Line::C01727:",
-		lineName: "RER C",
-		stopName: "Saint-Quentin-en-Yvelines - Montigny-le-Bretonneux",
-		destStopRef: `STIF:StopArea:SP:41135${i}:`,
-		destStopName: "Bibliothèque François Mitterrand",
-	}));
-	const watch = await started(long);
-	assert.ok(Buffer.byteLength(watch.storage.get("config")) < 2047);
 	watch.restore();
 });

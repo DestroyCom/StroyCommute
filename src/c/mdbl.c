@@ -13,9 +13,13 @@ int main(void) {
   // `output` in src/embeddedjs/main.js) -- and the C heap left over is what
   // loading the code needs: fxMapArchive mallocs tables that grow with the
   // code. At 48 KB of slots the app stopped at launch with "fxMapArchive
-  // failed" once the code reached ~31 KB; 40 KB leaves room for both
+  // failed" once the code reached ~31 KB; 42 KB leaves room for both
   // (checked in the emery and gabbro emulators, startup and every screen).
   // Growing the watch code further means re-checking both failure modes.
+  // Last balanced with 8 long trips, 12 alerts and quick presses (emery and
+  // gabbro emulators, SDK 4.44): slots run out first, so 2 KB more for them,
+  // taken from the chunks, where 28 KB is enough and 24 KB isn't. About 2 KB
+  // of C heap is left.
   // What costs most (emery emulator, SDK 4.44): a Piu Text takes over 1 KB
   // of chunks, a top-level function 6 slots (9 if not an arrow function), a
   // stop or an alert about 15 slots plus its strings.
@@ -31,8 +35,8 @@ int main(void) {
   ModdableCreationRecord cr = {
     .recordSize = sizeof(cr),
     .stack = 6144,
-    .slot = 40960,
-    .chunk = 32768,
+    .slot = 43008,
+    .chunk = 29696,
 #ifdef PBL_DEBUG
     // Built with `pebble build --debug`: enable the xsbug JavaScript debugger.
     .flags = kModdableCreationFlagDebug,
