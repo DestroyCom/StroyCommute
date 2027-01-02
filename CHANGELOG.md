@@ -8,6 +8,8 @@ with a plain-text version to paste into the store.
 
 ## [Unreleased]
 
+## [2.0.1] - 2027-01-02
+
 ### Improvements
 
 - Pebble plugins are now on for everyone in the Pebble app, so the settings no longer ask you to turn them on; the permission explanations shown by the Pebble app are now in English.
