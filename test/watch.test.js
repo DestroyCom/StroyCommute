@@ -60,6 +60,9 @@ test("a loaded config shows the stop and asks for its departures", async () => {
 	const watch = await started();
 	assert.deepStrictEqual(watch.screen(), ["4 — Bagneux", "...", "Haut / Bas pour changer"]);
 	assert.strictEqual(watch.bannerColor(), "#BE418D");
+	// The alerts a little later, once the departures had time to arrive.
+	assert.ok(!watch.sent.some((m) => m.itemType === "refreshAlerts"));
+	watch.advance(3000);
 	assert.ok(watch.sent.some((m) => m.itemType === "refreshAlerts"));
 	assert.deepStrictEqual(watch.sent.filter((m) => m.itemType === "refreshStop").at(-1), {
 		itemType: "refreshStop",
@@ -177,6 +180,66 @@ test("Down cycles to the settings screen with the quota", async () => {
 	watch.restore();
 });
 
+test("cycling quickly asks only for the screen it stops on", async () => {
+	const STOP2 = { ...STOP, stopRef: "STIF:StopPoint:Q:2:", stopName: "Arcueil" };
+	const STOP3 = { ...STOP, stopRef: "STIF:StopPoint:Q:3:", stopName: "Gentilly" };
+	const watch = await started([STOP, STOP2, STOP3]);
+	const asked = () => watch.sent.filter((m) => m.itemType === "refreshStop").map((m) => m.stopRef);
+	const before = asked().length;
+	watch.press("down");
+	watch.advance(300);
+	watch.press("down");
+	watch.advance(699);
+	assert.strictEqual(asked().length, before); // still pressing
+	watch.advance(1);
+	assert.deepStrictEqual(asked().slice(before), [STOP3.stopRef]);
+	watch.restore();
+});
+
+test("leaving a stop forgets its request, coming back asks again", async () => {
+	const STOP2 = { ...STOP, stopRef: "STIF:StopPoint:Q:2:", stopName: "Arcueil" };
+	const watch = await started([STOP, STOP2]);
+	const asked = () => watch.sent.filter((m) => m.itemType === "refreshStop").map((m) => m.stopRef);
+	assert.deepStrictEqual(asked(), [STOP.stopRef]); // never answered
+	watch.press("down");
+	watch.advance(700);
+	watch.press("up");
+	watch.advance(700);
+	assert.deepStrictEqual(asked(), [STOP.stopRef, STOP2.stopRef, STOP.stopRef]);
+	watch.restore();
+});
+
+test("a config sent twice at once shows each stop once, in order", async () => {
+	const STOP2 = { ...STOP, stopRef: "STIF:StopPoint:Q:2:", stopName: "Arcueil" };
+	const watch = await loadWatch();
+	const [meta, one, two] = configItems([STOP, STOP2]);
+	for (const item of [meta, one, meta, two, two, one]) watch.deliver(item);
+	const seen = [];
+	for (let i = 0; i < 3; i++) {
+		seen.push(watch.screen()[0]);
+		watch.press("down");
+	}
+	assert.deepStrictEqual(seen, ["4 — Bagneux", "4 — Arcueil", "Réglages"]);
+	watch.restore();
+});
+
+test("switching between lines of different colors reuses the banner text", async () => {
+	const RER = { stopRef: "STIF:StopPoint:Q:9:", lineRef: "STIF:Line::C01743:", lineName: "B", stopName: "Gentilly", lineColor: "#5291CE", lineTextColor: "#000000" };
+	const watch = await started([STOP, RER]);
+	const banner = watch.root.contents[0].contents[0];
+	for (let i = 0; i < 6; i++) watch.press("down");
+	assert.strictEqual(banner.contents.length, 1);
+	assert.strictEqual(banner.contents[0].style.color, "#FFFFFF");
+	assert.strictEqual(watch.screen()[0], "4 — Bagneux");
+	assert.strictEqual(watch.bannerColor(), "#BE418D");
+	watch.press("down");
+	assert.strictEqual(watch.screen()[0], "B — Gentilly");
+	assert.strictEqual(watch.bannerColor(), "#5291CE");
+	assert.strictEqual(banner.contents.length, 1);
+	assert.strictEqual(banner.contents[0].style.color, "#000000");
+	watch.restore();
+});
+
 test("an exception in a callback is journaled, sent to the phone, and the app goes on", async () => {
 	const watch = await started();
 	// A departureUpdate whose destination isn't a string makes the screen
@@ -216,6 +279,27 @@ test("a launch that stopped during startup is reported at the next one", async (
 	watch.advance(21000);
 	assert.strictEqual(storage.get("diagSession"), "ok");
 	watch.restore();
+});
+
+test("what a launch cut short during startup was doing is in the next one's report", async () => {
+	const storage = new Map();
+	const first = await started([STOP], { storage });
+	first.press("down");
+	first.advance(1000);
+	assert.match(storage.get("diagTrail"), /btn down/);
+	first.restore(); // "frozen" here, still at "ready"
+	const second = await started([STOP], { storage });
+	const reports = second.sent.filter((m) => m.itemType === "diagReport");
+	const entry = JSON.parse(reports[0].diagText)[0];
+	assert.strictEqual(entry.w, "previousLaunch");
+	assert.match(entry.tr, /rx configStop 1 > .*btn down/);
+	// Startup over: the trail is no longer kept in storage.
+	second.advance(21000);
+	assert.ok(!storage.has("diagTrail"));
+	second.press("down");
+	second.advance(2000);
+	assert.ok(!storage.has("diagTrail"));
+	second.restore();
 });
 
 /** A departureUpdate with departure times `m1`/`m2` minutes from now. */
@@ -328,7 +412,7 @@ test("with nothing configured, the screen says so and where to fix it", async ()
 
 test("the round screen (Gabbro) keeps the text away from the edges", async () => {
 	const watch = await started([STOP], { screen: { width: 260, height: 260, round: true } });
-	const [banner, , line, , status, , , footer] = watch.root.contents[0].contents;
+	const [banner, , line, status, , , footer] = watch.root.contents[0].contents;
 	assert.ok(banner.top > 0);
 	assert.ok(line.left >= 20 && status.top > 120);
 	// The bottom of the circle is narrow: a 120 px wide 18 px footer let
@@ -392,6 +476,7 @@ test("a line added in the alerts section always has a screen", async () => {
 test("alerts are asked again every 10 minutes", async () => {
 	const watch = await started();
 	const asks = () => watch.sent.filter((m) => m.itemType === "refreshAlerts").length;
+	watch.advance(3000); // the first one, after launch
 	const before = asks();
 	watch.advance(10 * 60000);
 	assert.strictEqual(asks(), before + 1);

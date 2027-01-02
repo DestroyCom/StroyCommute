@@ -13,6 +13,11 @@ with a plain-text version to paste into the store.
 - Pebble plugins are now on for everyone in the Pebble app, so the settings no longer ask you to turn them on; the permission explanations shown by the Pebble app are now in English.
 - English is now the default language everywhere (settings page, plugin, alerts) when your watch or phone is in neither English nor French; French stays fully supported.
 
+### Fixes
+
+- The watch app no longer crashes or freezes from lack of memory when you switch screens quickly, in particular right after opening the app or with many disruptions on your lines.
+- Each stop now always shows once and in the order of your settings.
+
 ## [2.0.0] - 2026-11-15
 
 ### New

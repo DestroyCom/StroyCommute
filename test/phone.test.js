@@ -27,7 +27,7 @@ function withConfig(options = {}) {
 
 const updates = (phone) => phone.sent.filter((m) => m.itemType === "departureUpdate");
 
-test("a refresh asked twice while in flight makes one PRIM call and two replies", () => {
+test("a refresh asked twice while in flight makes one PRIM call and one reply", () => {
 	const phone = withConfig();
 	phone.fromWatch(REFRESH);
 	phone.fromWatch(REFRESH);
@@ -35,11 +35,23 @@ test("a refresh asked twice while in flight makes one PRIM call and two replies"
 	phone.requests[0].respond(200, siriAnswer(phone.now, [3, 9]));
 	assert.deepStrictEqual(
 		updates(phone).map((u) => [u.state, u.minutes, u.minutes2]),
-		[
-			["ok", 3, 9],
-			["ok", 3, 9],
-		]
+		[["ok", 3, 9]]
 	);
+	phone.restore();
+});
+
+test("the answer for a stop already left is kept on the phone, not sent", () => {
+	const phone = withConfig();
+	phone.fromWatch(REFRESH);
+	phone.fromWatch({ ...REFRESH, stopRef: "STIF:StopPoint:Q:2:" });
+	phone.requests[0].respond(200, siriAnswer(phone.now, [3]));
+	assert.deepStrictEqual(updates(phone), []);
+	phone.requests[1].respond(200, siriAnswer(phone.now, [5]));
+	assert.deepStrictEqual(updates(phone).map((u) => u.stopRef), ["STIF:StopPoint:Q:2:"]);
+	// Back to the first stop: answered without another PRIM call.
+	phone.fromWatch(REFRESH);
+	assert.strictEqual(phone.requests.length, 2);
+	assert.strictEqual(updates(phone).at(-1).minutes, 3);
 	phone.restore();
 });
 
@@ -200,7 +212,7 @@ test("a request in flight under the old API key doesn't spare the new one's call
 	phone.restore();
 });
 
-test("each departure reply carries the id of the config it was asked under", () => {
+test("a request made under an earlier config isn't answered, the reply carries the new config's id", () => {
 	const phone = withConfig();
 	const ask = () => phone.fromWatch({ itemType: "refreshStop", stopRef: STOP.stopRef, lineRef: STOP.lineRef, lineName: "4" });
 	const pending = () => phone.requests.filter((r) => /stop-monitoring/.test(r.url) && r.status === undefined);
@@ -214,10 +226,10 @@ test("each departure reply carries the id of the config it was asked under", () 
 	first.respond(401, "");
 	phone.advance(2000);
 	const replies = phone.sent.filter((m) => m.itemType === "departureUpdate");
-	const fresh = replies.find((m) => m.state === "ok");
-	const old = replies.find((m) => m.state === "invalidKey");
-	assert.strictEqual(fresh.configId, meta.configId);
-	assert.notStrictEqual(old.configId, meta.configId);
+	assert.deepStrictEqual(
+		replies.map((m) => [m.state, m.configId]),
+		[["ok", meta.configId]]
+	);
 	phone.restore();
 });
 
@@ -318,7 +330,8 @@ test("alerts: one call per watched line, an alertUpdate each, no burst on the fi
 	answerAlerts(phone, { "STIF:Line::C01743:": gm("gm-rer-b.json"), [STOP.lineRef]: gmAnswer(STOP.lineRef, []) });
 	phone.advance(2000);
 	const updates = phone.sent.filter((m) => m.itemType === "alertUpdate");
-	assert.deepStrictEqual(updates.map((u) => [u.lineName, u.alertCount]), [["RER B", 4], ["4", 0]]);
+	const first = updates.filter((u) => !u.alertPart); // RER B's texts take two
+	assert.deepStrictEqual(first.map((u) => [u.lineName, u.alertCount]), [["RER B", 4], ["4", 0]]);
 	// Ending soonest first: the rugby match message (valid until 14/11 03:30).
 	assert.match(updates[0].alertText, /Match de rugby/);
 	assert.deepStrictEqual(phone.notifications, []);
@@ -435,9 +448,10 @@ test("alerts: the watch gets every message whole, ordered, with the line's colou
 	phone.fromWatch({ itemType: "refreshAlerts" });
 	answerAlerts(phone, { "STIF:Line::C01743:": gm("gm-rer-b.json") });
 	phone.advance(2000);
-	const rerB = phone.sent.find((m) => m.itemType === "alertUpdate" && m.lineRef === "STIF:Line::C01743:");
+	const parts = phone.sent.filter((m) => m.itemType === "alertUpdate" && m.lineRef === "STIF:Line::C01743:");
+	const rerB = parts[0];
 	assert.strictEqual(rerB.alertCount, 4);
-	const texts = rerB.alertText.split("\n");
+	const texts = parts.flatMap((p) => p.alertText.split("\n"));
 	assert.strictEqual(texts.length, 4);
 	assert.ok(texts.every((t) => !/\/$/.test(t)));
 	assert.strictEqual(rerB.lineColor, watchLineColors("#5291CE", "#FFFFFF").color);
@@ -478,7 +492,7 @@ test("alerts: messages beyond one AppMessage follow as further parts, none lost"
 	const parts = phone.sent.filter((m) => m.itemType === "alertUpdate" && m.lineRef === "STIF:Line::C01743:");
 	assert.ok(parts.length > 1);
 	assert.deepStrictEqual(parts.map((p) => p.alertPart || 0), parts.map((_p, i) => i));
-	assert.ok(parts.every((p) => p.alertCount === 6 && Buffer.byteLength(p.alertText) <= 1500));
+	assert.ok(parts.every((p) => p.alertCount === 6 && Buffer.byteLength(p.alertText) <= 600));
 	const texts = parts.map((p) => p.alertText).join("\n").split("\n");
 	assert.deepStrictEqual(texts.map((t) => t.split(" ")[0]), ids);
 	phone.restore();
