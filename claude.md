@@ -99,7 +99,9 @@ Any `.pbw` handed over to try on the watch must come from
 `npm run build:test` (or CI's `StroyCommute-Test-pbw` artifact), never from a
 plain `pebble build`: it has its own UUID and the name "Test StroyCommute", so
 it installs next to the appstore app instead of replacing it, and keeps its
-settings from one test build to the next. Never change either UUID. To build a
+settings from one test build to the next. Never change either UUID. Its Diagnostics
+log also covers crashes after startup, which the store app ignores
+(`testWatchCode` in the script edits the watch code for that). To build a
 branch without touching it, pass a worktree of it:
 `node scripts/test-build.js <folder>`.
 

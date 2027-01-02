@@ -1,5 +1,6 @@
 // Builds the test version of the app, which installs next to the appstore
-// one instead of replacing it: same code, but its own UUID and name. The
+// one instead of replacing it: same code, but its own UUID and name, and
+// a diagnostic log that also covers crashes long after startup. The
 // phone keeps settings per UUID, so TEST_UUID must never change, or every
 // test build would start unconfigured again.
 //
@@ -38,6 +39,34 @@ function testSettingsPage(source, revision) {
 	return source.replace(heading, `<h2>${TEST_NAME} (${revision})</h2>`);
 }
 
+// The store app saves its trail of recent events during startup only, to spare
+// the flash, and ignores a later crash. The test app does both all session.
+const WATCH_EDITS = [
+	[
+		'if ((stage === "ok" || stage === "exit") && trailSaved !== null) {',
+		'if (stage === "exit" && trailSaved !== null) {',
+	],
+	[
+		'if (previousSession === "boot" || previousSession === "ready") {',
+		'if (previousSession && previousSession !== "exit") {',
+	],
+	["or closed while loading)", "or closed without Back)"],
+];
+
+/**
+ * @param {string} source - src/embeddedjs/main.js.
+ * @returns {string} The source reporting a crash at any time, not only during
+ *   startup. Unchanged for code older than the saved trail (DIAG_TRAIL_KEY).
+ */
+function testWatchCode(source) {
+	if (!source.includes("DIAG_TRAIL_KEY")) return source;
+	return WATCH_EDITS.reduce((text, [from, to]) => {
+		if (text.split(from).length !== 2)
+			throw new Error(`Expected once in src/embeddedjs/main.js: ${from}`);
+		return text.replace(from, to);
+	}, source);
+}
+
 function build(project) {
 	const git = (...args) =>
 		execFileSync("git", ["-C", project, ...args], { encoding: "utf8" });
@@ -60,6 +89,7 @@ function build(project) {
 		edit("package.json", (text) =>
 			JSON.stringify(testPackage(JSON.parse(text)), null, "\t")
 		);
+		edit("src/embeddedjs/main.js", testWatchCode);
 		edit("src/pkjs/index.js", (text) => testSettingsPage(text, revision));
 
 		execFileSync("pebble", ["build"], { cwd: copy, stdio: "inherit" });
@@ -84,4 +114,4 @@ function build(project) {
 if (require.main === module)
 	build(path.resolve(process.argv[2] || path.join(__dirname, "..")));
 
-module.exports = { TEST_UUID, testPackage, testSettingsPage };
+module.exports = { TEST_UUID, testPackage, testSettingsPage, testWatchCode };
