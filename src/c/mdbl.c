@@ -16,6 +16,9 @@ int main(void) {
   // failed" once the code reached ~31 KB; 40 KB leaves room for both
   // (checked in the emery and gabbro emulators, startup and every screen).
   // Growing the watch code further means re-checking both failure modes.
+  // What costs most (emery emulator, SDK 4.44): a Piu Text takes over 1 KB
+  // of chunks, a top-level function 6 slots (9 if not an arrow function), a
+  // stop or an alert about 15 slots plus its strings.
   //
   // Firmware-managed defaults (chunk/slot/stack left at 0) exhaust the
   // chunk heap on real hardware -- confirmed via `fxAbort memory full`

@@ -2,13 +2,19 @@ import Message from "pebble/message";
 import Vibes from "pebble/vibes";
 import WakeUp from "pebble/wakeup";
 
+// Engine memory is this file's scarcest resource: 2,560 slots in all
+// (src/c/mdbl.c), most of them taken by the code itself. Hence arrow
+// functions at the top level: a `function` declaration also creates a
+// prototype object, 3 slots more for each (measured in the emery emulator).
+
 // --- UI strings (fr/en) ---
 // The language is resolved phone-side (config page choice, or the watch's
 // own language via Pebble.getActiveWatchInfo() on "auto") and arrives in
 // configMeta. English until then -- only the boot-time "Loading..." is
 // ever shown before the first configMeta.
+// Functions, so only the language in use takes engine memory.
 const STRINGS = {
-	en: {
+	en: () => ({
 		loading: "Loading...",
 		noStops: "No stop configured",
 		configureHint: "Add stops in the Pebble app",
@@ -35,8 +41,8 @@ const STRINGS = {
 		nextAlert: "Select: next",
 		trafficInfoCount: "Traffic info: {n}",
 		phoneDisconnected: "Phone disconnected",
-	},
-	fr: {
+	}),
+	fr: () => ({
 		loading: "Chargement...",
 		noStops: "Aucun arrêt configuré",
 		configureHint: "Ajoute-en dans l'app Pebble",
@@ -63,20 +69,20 @@ const STRINGS = {
 		nextAlert: "Select : suivante",
 		trafficInfoCount: "Info trafic : {n}",
 		phoneDisconnected: "Téléphone déconnecté",
-	},
+	}),
 };
 let language = "en";
+let strings = STRINGS.en();
 
 /**
  * @param {string} key - A STRINGS entry.
  * @param {number|string} [n] - Replaces "{n}" in the string, if any.
  * @returns {string} The string in the current language.
  */
-function t(key, n) {
-	const table = STRINGS[language] || STRINGS.en;
-	const str = table[key] || STRINGS.en[key] || key;
+const t = (key, n) => {
+	const str = strings[key] || key;
 	return n === undefined ? str : str.replace("{n}", String(n));
-}
+};
 
 // --- Diagnostics ---
 // Store builds can't be debugged live: there is no xsbug on Pebble and
@@ -100,41 +106,65 @@ const DIAG_MAX_TEXT = 2000;
 
 const trail = [];
 
+// The trail is also saved in storage during startup (see markSession):
+// a launch cut short there is reported at the next one with what it was
+// doing. A second at most between writes, and none once the launch got
+// to "ok" (flash wear): a crash after that isn't detected anyway.
+const DIAG_TRAIL_KEY = "diagTrail";
+const TRAIL_SAVE_DELAY_MS = 1000;
+let trailSaved = true; // while startup lasts, false = a save is scheduled
+let trailSaveTimer = null;
+
+const saveTrail = () => {
+	trailSaveTimer = null;
+	if (trailSaved === null) return; // startup over
+	storageSet(DIAG_TRAIL_KEY, trail.join(" > "));
+	trailSaved = true;
+};
+
 /** @param {string} event - Short ASCII label, kept in the trail of recent events. */
-function note(event) {
+const note = (event) => {
 	trail.push(event);
 	if (trail.length > DIAG_MAX_TRAIL) trail.shift();
-}
+	if (trailSaved === true) {
+		trailSaved = false;
+		try {
+			trailSaveTimer = setTimeout(saveTrail, TRAIL_SAVE_DELAY_MS);
+		} catch {
+			trailSaved = true; // never let diagnostics crash the app
+		}
+	}
+};
 
 /** @returns {string|null} localStorage value, null if missing or unreadable. */
-function storageGet(key) {
+const storageGet = (key) => {
 	try {
 		return localStorage.getItem(key);
 	} catch {
 		return null;
 	}
-}
+};
 
 /** localStorage write that never throws (diagnostics must not crash the app). */
-function storageSet(key, value) {
+const storageSet = (key, value) => {
 	try {
 		localStorage.setItem(key, value);
 	} catch (error) {
 		console.log(`storage write failed for ${key}: ${error}`);
 	}
-}
+};
 
 /** localStorage delete that never throws. */
-function storageRemove(key) {
+const storageRemove = (key) => {
 	try {
 		localStorage.removeItem(key);
 	} catch (error) {
 		console.log(`storage delete failed for ${key}: ${error}`);
 	}
-}
+};
 
 /** @returns {object[]} Journal entries not yet handed to pkjs. */
-function loadDiagLog() {
+const loadDiagLog = () => {
 	const raw = storageGet(DIAG_LOG_KEY);
 	if (!raw) return [];
 	try {
@@ -143,7 +173,7 @@ function loadDiagLog() {
 	} catch {
 		return [];
 	}
-}
+};
 
 // True while the journal holds entries pkjs hasn't received yet.
 let diagPending = false;
@@ -153,8 +183,9 @@ let diagPending = false;
  * @param {string} where - Entry point that failed.
  * @param {*} message
  * @param {*} [stack]
+ * @param {string} [trailText] - Instead of the current trail.
  */
-function recordDiag(where, message, stack) {
+const recordDiag = (where, message, stack, trailText) => {
 	try {
 		const log = loadDiagLog();
 		log.push({
@@ -162,7 +193,7 @@ function recordDiag(where, message, stack) {
 			w: where,
 			m: String(message).slice(0, 200),
 			s: stack ? String(stack).slice(0, 300) : "",
-			tr: trail.join(" > "),
+			tr: trailText === undefined ? trail.join(" > ") : trailText,
 		});
 		while (log.length > DIAG_MAX_ENTRIES) log.shift();
 		storageSet(DIAG_LOG_KEY, JSON.stringify(log));
@@ -171,10 +202,10 @@ function recordDiag(where, message, stack) {
 	} catch (error) {
 		console.log(`diag record failed: ${error}`);
 	}
-}
+};
 
 /** Records `error` and tries to hand the journal to pkjs right away. */
-function reportError(where, error) {
+const reportError = (where, error) => {
 	// biome-ignore lint/complexity/useOptionalChain: no `?.` on this XS build, see requestRefresh
 	recordDiag(where, error, error && error.stack);
 	try {
@@ -182,24 +213,24 @@ function reportError(where, error) {
 	} catch (flushError) {
 		console.log(`diag flush failed: ${flushError}`);
 	}
-}
+};
 
 /**
  * @param {string} where - Name recorded if `fn` throws.
  * @param {Function} fn
- * @returns {Function} `fn` with the same `this` and arguments, recording
+ * @returns {Function} `fn` with the same arguments, recording
  *   instead of propagating any exception (which would abort the app).
  */
-function safe(where, fn) {
-	return function (...args) {
+const safe = (where, fn) => {
+	return (...args) => {
 		try {
-			return fn.apply(this, args);
+			return fn(...args);
 		} catch (error) {
 			reportError(where, error);
 			return undefined;
 		}
 	};
-}
+};
 
 /**
  * Runs `fn` now, recording instead of propagating any exception.
@@ -207,14 +238,14 @@ function safe(where, fn) {
  * @param {Function} fn
  * @param {*} [fallback] - Returned when `fn` throws.
  */
-function run(where, fn, fallback) {
+const run = (where, fn, fallback) => {
 	try {
 		return fn();
 	} catch (error) {
 		reportError(where, error);
 		return fallback;
 	}
-}
+};
 
 // How far the previous launch got. Written at a few milestones only (flash
 // wear): "boot" at launch, "ready" once the config is loaded, "ok" a little
@@ -227,17 +258,27 @@ const previousSession = storageGet(DIAG_SESSION_KEY);
 if (previousSession === "boot" || previousSession === "ready") {
 	recordDiag(
 		"previousLaunch",
-		`stopped at "${previousSession}" (crash, freeze, or closed while loading)`
+		`stopped at "${previousSession}" (crash, freeze, or closed while loading)`,
+		"",
+		storageGet(DIAG_TRAIL_KEY) || ""
 	);
 }
+storageRemove(DIAG_TRAIL_KEY);
 let sessionStage = "";
 
 /** @param {"boot"|"ready"|"ok"|"exit"} stage */
-function markSession(stage) {
+const markSession = (stage) => {
 	if (sessionStage === stage) return;
 	sessionStage = stage;
 	storageSet(DIAG_SESSION_KEY, stage);
-}
+	if ((stage === "ok" || stage === "exit") && trailSaved !== null) {
+		// Startup over: the trail is no longer saved, nor kept.
+		trailSaved = null;
+		if (trailSaveTimer !== null) clearTimeout(trailSaveTimer);
+		trailSaveTimer = null;
+		storageRemove(DIAG_TRAIL_KEY);
+	}
+};
 markSession("boot");
 diagPending = loadDiagLog().length > 0;
 
@@ -255,12 +296,11 @@ let schedule = { days: 0, startMinutes: 0, endMinutes: 0, timeline: false };
 let vibrateMinutes = 0;
 
 let pendingConfigCount = 0;
-let pendingStops = [];
-let pendingLines = [];
-// Indices received for the batch being assembled, reset by each configMeta.
-// A Set rather than a counter, so a duplicate delivery can't complete a
-// batch that is still missing an item.
-let receivedConfigIndices = new Set();
+// The batch being assembled, by itemIndex, reset by each configMeta. At
+// launch the phone's own push and the answer to our request interleave: an
+// item received twice must neither complete a batch still missing another
+// one, nor show (and store) its stop twice.
+let pendingItems = new Map();
 
 const CONFIG_ITEM_TYPES = ["configMeta", "configStop", "configLine"];
 
@@ -327,8 +367,8 @@ const message = new Message({
 	// (under 1 KB), the largest out the error journal (DIAG_MAX_TEXT chars).
 	input: 2048,
 	output: 2560,
-	onReadable: safe("message.onReadable", function () {
-		const msg = this.read();
+	onReadable: safe("message.onReadable", () => {
+		const msg = message.read();
 		if (!msg) return; // nothing queued
 		const item = {};
 		msg.forEach((value, key) => {
@@ -366,17 +406,17 @@ const refreshQueue = [];
  *   (or the phone side isn't ready yet): retry on onWritable. Anything else
  *   ("unexpected value", "overflow"...) would fail again on every retry.
  */
-function isBusyWriteError(error) {
+const isBusyWriteError = (error) => {
 	const text = String(error);
 	return text.includes("not writable") || text.includes("output_begin");
-}
+};
 
 /**
  * @param {Map<string, *>} map - Keys from ALL_MESSAGE_KEYS.
  * @returns {"sent"|"busy"|"failed"} "failed" is recorded in the journal;
  *   the caller drops the message.
  */
-function writeMessage(map) {
+const writeMessage = (map) => {
 	try {
 		message.write(map);
 		note(`tx ${map.get("itemType")}`);
@@ -386,14 +426,14 @@ function writeMessage(map) {
 		recordDiag(`write ${map.get("itemType")}`, error);
 		return "failed";
 	}
-}
+};
 
 /**
  * Hands the journal to pkjs (itemType "diagReport"), oldest entries dropped
  * if it doesn't fit in one message.
  * @returns {boolean} False only when the outbound slot is busy.
  */
-function writeDiag() {
+const writeDiag = () => {
 	const log = loadDiagLog();
 	let text = JSON.stringify(log);
 	while (text.length > DIAG_MAX_TEXT && log.length > 1) {
@@ -415,14 +455,14 @@ function writeDiag() {
 	storageSet(DIAG_LOG_KEY, text); // put back for the retry
 	diagPending = true;
 	return false;
-}
+};
 
 /**
  * @param {{stopRef: string, lineRef: string, lineName: string,
  *   destStopRef?: string}} stop
  * @returns {Map<string, *>} The refreshStop request for `stop`.
  */
-function refreshStopMessage(stop) {
+const refreshStopMessage = (stop) => {
 	const m = new Map([
 		["itemType", "refreshStop"],
 		["stopRef", stop.stopRef],
@@ -432,10 +472,10 @@ function refreshStopMessage(stop) {
 	// Omitted when empty, never sent as "" (see pkjs sendConfigToWatch).
 	if (stop.destStopRef) m.set("destStopRef", stop.destStopRef);
 	return m;
-}
+};
 
 /** Writes whatever is waiting, in priority order, while the slot is free. */
-function flushOutbox() {
+const flushOutbox = () => {
 	if (diagPending && !writeDiag()) return;
 	if (configRequestPending) {
 		const result = writeMessage(new Map([["itemType", "configResendRequest"]]));
@@ -457,7 +497,7 @@ function flushOutbox() {
 		if (writeMessage(refreshStopMessage(refreshQueue[0])) === "busy") return;
 		refreshQueue.shift(); // sent, or failed and recorded
 	}
-}
+};
 
 // --- Config loading ---
 // pkjs pushes the config on its own "ready", but that push usually fails at
@@ -470,24 +510,24 @@ const CONFIG_RESEND_TIMEOUT_MS = 1500;
 const MAX_CONFIG_RESENDS = 3;
 
 /** Arms the config resend timer, if not already armed. */
-function scheduleConfigResendTimeout() {
+const scheduleConfigResendTimeout = () => {
 	if (configResendTimer !== null) return;
 	configResendTimer = setTimeout(
 		safe("configResendTimeout", requestConfigResend),
 		CONFIG_RESEND_TIMEOUT_MS
 	);
-}
+};
 
 /** Disarms the config resend timer, if armed. */
-function clearConfigResendTimeout() {
+const clearConfigResendTimeout = () => {
 	if (configResendTimer !== null) {
 		clearTimeout(configResendTimer);
 		configResendTimer = null;
 	}
-}
+};
 
 /** Asks pkjs for a full config resend, up to MAX_CONFIG_RESENDS times. */
-function requestConfigResend() {
+const requestConfigResend = () => {
 	configResendTimer = null;
 	if (configLoaded) return;
 	if (configResendCount >= MAX_CONFIG_RESENDS) {
@@ -503,7 +543,7 @@ function requestConfigResend() {
 		configRequestPending = true;
 	}
 	flushOutbox();
-}
+};
 
 /**
  * Accumulates one configMeta/configStop/configLine item, committing the
@@ -511,7 +551,7 @@ function requestConfigResend() {
  * expected item has arrived.
  * @param {object} item - Decoded AppMessage item (itemType + fields).
  */
-function handleConfigItem(item) {
+const handleConfigItem = (item) => {
 	if (!configLoaded) scheduleConfigResendTimeout();
 
 	if (item.itemType === "configMeta") {
@@ -521,18 +561,20 @@ function handleConfigItem(item) {
 			endMinutes: item.scheduleEndMinutes,
 			timeline: !!item.timelineEnabled,
 		};
-		if (STRINGS[item.language]) language = item.language;
+		if (item.language !== language && STRINGS[item.language]) {
+			language = item.language;
+			strings = STRINGS[language]();
+		}
 		autoOpen = !!item.autoOpen;
 		screensMode = typeof item.screens === "number" ? item.screens : 0;
 		vibrateMinutes =
 			typeof item.vibrateMinutes === "number" ? item.vibrateMinutes : 0;
 		pendingConfigId = typeof item.configId === "number" ? item.configId : null;
 		pendingConfigCount = item.itemCount;
-		pendingStops = [];
-		pendingLines = [];
-		receivedConfigIndices = new Set();
+		pendingItems = new Map([[item.itemIndex, null]]);
 	} else if (item.itemType === "configStop") {
-		pendingStops.push({
+		pendingItems.set(item.itemIndex, {
+			type: "stop", // the item Up/Down shows (buildItemList), not a copy
 			stopRef: item.stopRef,
 			lineRef: item.lineRef,
 			lineName: item.lineName,
@@ -543,25 +585,29 @@ function handleConfigItem(item) {
 			destStopName: item.destStopName || "",
 		});
 	} else if (item.itemType === "configLine") {
-		pendingLines.push({ lineRef: item.lineRef, lineName: item.lineName });
+		pendingItems.set(item.itemIndex, {
+			lineRef: item.lineRef,
+			lineName: item.lineName,
+		});
 	}
 
-	receivedConfigIndices.add(item.itemIndex);
-	if (
-		pendingConfigCount > 0 &&
-		receivedConfigIndices.size === pendingConfigCount
-	) {
-		stops = pendingStops;
-		alertLines = pendingLines;
+	if (pendingConfigCount > 0 && pendingItems.size === pendingConfigCount) {
+		stops = [];
+		alertLines = [];
+		for (let index = 1; index < pendingConfigCount; index++) {
+			const entry = pendingItems.get(index);
+			if (entry) (entry.type === "stop" ? stops : alertLines).push(entry);
+		}
+		pendingItems = new Map();
 		pendingConfigCount = 0; // a late duplicate can't complete it again
 		configLoaded = true;
 		clearConfigResendTimeout();
 		onConfigReady();
 	}
-}
+};
 
 /** A complete config arrived (first load or a settings change). */
-function onConfigReady() {
+const onConfigReady = () => {
 	// A new config may have fixed the API key or the stop: forget every
 	// known state, permanent errors included (see PERMANENT_ERROR_STATES).
 	departures.clear();
@@ -583,7 +629,7 @@ function onConfigReady() {
 	startRefreshTimer();
 	render();
 	requestRefresh();
-	requestAlerts();
+	requestAlertsSoon();
 	startAlertTimer();
 	run("scheduleCommuteWakeup", scheduleCommuteWakeup);
 	if (sessionStage === "boot") {
@@ -595,7 +641,7 @@ function onConfigReady() {
 			SESSION_OK_DELAY_MS
 		);
 	}
-}
+};
 
 // --- Traffic alerts ---
 // pkjs fetches PRIM general-message for the watched lines (the tracked
@@ -615,20 +661,43 @@ let autoOpen = false;
 const WAKEUP_ID_KEY = "commuteWakeupId";
 
 /** Asks pkjs for the watched lines' traffic info. */
-function requestAlerts() {
+const requestAlerts = () => {
 	if (stops.length === 0 && alertLines.length === 0) return;
 	alertRequestPending = true;
 	flushOutbox();
-}
+};
+
+// With stops to show, the alerts are asked this long after the config
+// loads: their replies (up to ~1.5 KB each, cut into pages here) no longer
+// arrive with the first departures (watch frozen at launch, 2026-11-16).
+const ALERT_START_DELAY_MS = 3000;
+let alertStartTimer = null;
+
+/** Asks for the alerts once the first departures had time to arrive. */
+const requestAlertsSoon = () => {
+	if (alertStartTimer !== null) clearTimeout(alertStartTimer);
+	alertStartTimer = null;
+	if (stops.length === 0) {
+		requestAlerts(); // nothing else on screen meanwhile
+		return;
+	}
+	alertStartTimer = setTimeout(
+		safe("alertStart", () => {
+			alertStartTimer = null;
+			requestAlerts();
+		}),
+		ALERT_START_DELAY_MS
+	);
+};
 
 /** Starts the alerts refresh timer, once. */
-function startAlertTimer() {
+const startAlertTimer = () => {
 	if (alertTimer !== null) return;
 	alertTimer = setInterval(safe("alertTick", requestAlerts), ALERT_REFRESH_MS);
-}
+};
 
 /** @param {object} item - A decoded alertUpdate. */
-function handleAlertUpdate(item) {
+const handleAlertUpdate = (item) => {
 	// A reply asked for before a config change can arrive after it.
 	if (!isWatchedLine(item.lineRef)) return;
 	const text = item.alertText ? String(item.alertText).split("\n") : [];
@@ -680,7 +749,10 @@ function handleAlertUpdate(item) {
 	// New or ended messages on the line being read: back to its first page
 	// (the same messages sent again keep the page).
 	const current = items[selectedIndex];
-	const changed = !previous || previous.pages.join("\n") !== pages.join("\n");
+	const changed =
+		!previous ||
+		previous.pages.length !== pages.length ||
+		previous.pages.some((page, i) => page !== pages[i]);
 	// biome-ignore lint/complexity/useOptionalChain: see requestRefresh
 	if (
 		changed &&
@@ -692,7 +764,7 @@ function handleAlertUpdate(item) {
 	}
 	rebuildItems();
 	render();
-}
+};
 
 /**
  * @param {string} text - One alert message.
@@ -702,36 +774,21 @@ function handleAlertUpdate(item) {
  *   where a line ends, so no text can run off the screen whatever its
  *   glyphs.
  */
-function fitPages(text) {
+const fitPages = (text) => {
 	const [, inset, height] = LAYOUT.body;
 	const width = screen.width - 2 * inset - 2;
 	const lineHeight = smallStyle.measure("Ag").height;
 	const maxLines = Math.max(1, Math.floor(height / lineHeight));
 	const fits = (s) => smallStyle.measure(s).width <= width;
-	// Words, each wider-than-a-line one as pieces glued without a space.
-	const pieces = [];
-	for (const word of String(text).split(" ")) {
-		let rest = word;
-		let glue = " ";
-		while (rest.length > 1 && !fits(rest)) {
-			let n = rest.length - 1;
-			while (n > 1 && !fits(rest.slice(0, n))) n -= 1;
-			pieces.push({ text: rest.slice(0, n), glue: glue });
-			rest = rest.slice(n);
-			// Piu doesn't break inside a word: the line break is ours.
-			glue = "\n";
-		}
-		pieces.push({ text: rest, glue: glue });
-	}
 	const pages = [];
 	let page = "";
 	let line = "";
 	let lines = 1;
-	for (const piece of pieces) {
-		const longer = line ? line + piece.glue + piece.text : piece.text;
+	const add = (piece, glue) => {
+		const longer = line ? line + glue + piece : piece;
 		if (line && !fits(longer)) {
 			lines += 1;
-			line = piece.text;
+			line = piece;
 			if (lines > maxLines) {
 				pages.push(page);
 				page = "";
@@ -740,26 +797,47 @@ function fitPages(text) {
 		} else {
 			line = longer;
 		}
-		page = page ? page + piece.glue + piece.text : piece.text;
+		page = page ? page + glue + piece : piece;
+	};
+	// One word at a time, never a list of them: a long message split into
+	// word objects took more slots than the engine had left (see mdbl.c).
+	const all = String(text);
+	let start = 0;
+	while (start <= all.length) {
+		let end = all.indexOf(" ", start);
+		if (end === -1) end = all.length;
+		let rest = all.slice(start, end);
+		let glue = " ";
+		start = end + 1;
+		// Wider than a line: pieces glued without a space.
+		while (rest.length > 1 && !fits(rest)) {
+			let n = rest.length - 1;
+			while (n > 1 && !fits(rest.slice(0, n))) n -= 1;
+			add(rest.slice(0, n), glue);
+			rest = rest.slice(n);
+			// Piu doesn't break inside a word: the line break is ours.
+			glue = "\n";
+		}
+		add(rest, glue);
 	}
 	if (page) pages.push(page);
 	return pages;
-}
+};
 
 // Message shown on an alert screen (Select pages through a line's
 // messages); back to 0 when the screen changes.
 let alertPage = 0;
 
 /** @returns {boolean} True for a tracked stop's line or an alerts-section line. */
-function isWatchedLine(lineRef) {
+const isWatchedLine = (lineRef) => {
 	return (
 		stops.some((stop) => stop.lineRef === lineRef) ||
 		alertLines.some((line) => line.lineRef === lineRef)
 	);
-}
+};
 
 /** Rebuilds the item list, staying on the item that was on screen. */
-function rebuildItems() {
+const rebuildItems = () => {
 	const current = items[selectedIndex];
 	const key = current ? itemKey(current) : "";
 	items = buildItemList();
@@ -768,21 +846,21 @@ function rebuildItems() {
 		index === -1
 			? Math.min(selectedIndex, Math.max(0, items.length - 1))
 			: index;
-}
+};
 
 /** @returns {string} A stable key for an item of the list. */
-function itemKey(item) {
+const itemKey = (item) => {
 	if (item.type === "stop") return `stop|${departureKey(item)}`;
 	if (item.type === "alert") return `alert|${item.lineRef}`;
 	return item.type;
-}
+};
 
 /**
  * @param {number} now - Epoch ms.
  * @returns {?number} When the schedule next starts (local time), at least a
  *   minute from now; null without days or start time.
  */
-function nextScheduleStart(now) {
+const nextScheduleStart = (now) => {
 	if (!schedule.days) return null;
 	for (let d = 0; d <= 7; d++) {
 		const date = new Date(now);
@@ -798,14 +876,14 @@ function nextScheduleStart(now) {
 		}
 	}
 	return null;
-}
+};
 
 /**
  * Keeps one wakeup at the next schedule start when autoOpen is on (the app
  * then opens by itself, with departures and alerts up to date), none
  * otherwise. Re-done at every config load, so it rolls forward daily.
  */
-function scheduleCommuteWakeup() {
+const scheduleCommuteWakeup = () => {
 	const stored = storageGet(WAKEUP_ID_KEY);
 	if (stored !== null) {
 		try {
@@ -820,7 +898,7 @@ function scheduleCommuteWakeup() {
 	if (at === null) return;
 	const id = WakeUp.schedule(at, 1, false);
 	if (typeof id === "number" && id >= 0) storageSet(WAKEUP_ID_KEY, String(id));
-}
+};
 
 // --- Departures ---
 // The watch doesn't fetch PRIM itself (an embeddedjs fetch with a real URL
@@ -837,9 +915,9 @@ const departures = new Map();
  * @param {{stopRef: string, lineRef: string, destStopRef?: string}} item
  * @returns {string}
  */
-function departureKey(item) {
+const departureKey = (item) => {
 	return `${item.stopRef}|${item.lineRef}|${item.destStopRef || ""}`;
-}
+};
 
 // Latest PRIM quota count pkjs reported (it attaches it to every reply),
 // shown on the settings screen. null until the first reply.
@@ -880,7 +958,7 @@ let spinnerFrame = 0;
 let spinnerTimer = null;
 
 /** Runs the spinner animation only while a refresh is in flight. */
-function updateSpinner() {
+const updateSpinner = () => {
 	if (pendingRefresh.size > 0 && spinnerTimer === null) {
 		spinnerTimer = setInterval(
 			safe("spinnerTick", () => {
@@ -893,10 +971,10 @@ function updateSpinner() {
 		clearInterval(spinnerTimer);
 		spinnerTimer = null;
 	}
-}
+};
 
 /** @param {string} key - departureKey of a refresh that just started. */
-function markRefreshPending(key) {
+const markRefreshPending = (key) => {
 	if (pendingRefresh.has(key)) return; // keeps the first start time
 	const entry = { startedAt: Date.now(), timeout: null };
 	entry.timeout = setTimeout(
@@ -909,19 +987,19 @@ function markRefreshPending(key) {
 	);
 	pendingRefresh.set(key, entry);
 	updateSpinner();
-}
+};
 
 /** @param {string} key - departureKey whose refresh is over. */
-function clearPendingRefresh(key) {
+const clearPendingRefresh = (key) => {
 	const entry = pendingRefresh.get(key);
 	if (!entry) return;
 	if (entry.timeout !== null) clearTimeout(entry.timeout);
 	pendingRefresh.delete(key);
 	updateSpinner();
-}
+};
 
 /** @param {object} item - A decoded departureUpdate. */
-function handleDepartureUpdate(item) {
+const handleDepartureUpdate = (item) => {
 	if (typeof item.quotaRemaining === "number") {
 		quotaRemaining = item.quotaRemaining;
 	}
@@ -995,15 +1073,15 @@ function handleDepartureUpdate(item) {
 	});
 	render();
 	checkApproach();
-}
+};
 
 /**
  * @param {number} epochSeconds
  * @returns {number} Whole minutes from now (negative once it's passed).
  */
-function minutesUntil(epochSeconds) {
+const minutesUntil = (epochSeconds) => {
 	return Math.round((epochSeconds * 1000 - Date.now()) / 60000);
-}
+};
 
 /**
  * @param {object} dep - A departures entry.
@@ -1015,7 +1093,7 @@ function minutesUntil(epochSeconds) {
  *   mission and no destination (only the first one's is known). Null once
  *   every known train has left.
  */
-function nextDepartures(dep) {
+const nextDepartures = (dep) => {
 	// A train at the platform comes without a time (pkjs sends none): seen
 	// there over AT_STOP_FOR_MS ago with no fresh reply, it has most likely
 	// left, and a timed following train takes over.
@@ -1072,7 +1150,7 @@ function nextDepartures(dep) {
 		destination: dep.destination,
 		shifted: false,
 	};
-}
+};
 
 // How long (ms) a train seen at the platform is shown there without a
 // fresh reply before the following one takes over (see nextDepartures).
@@ -1085,7 +1163,7 @@ const seenAboveThreshold = new Set(); // departTimes seen above the threshold
 const vibrated = new Set(); // departTimes already vibrated for
 
 /** Vibrates if the departure on screen just reached vibrateMinutes. */
-function checkApproach() {
+const checkApproach = () => {
 	if (vibrateMinutes <= 0) return;
 	const item = items[selectedIndex];
 	// biome-ignore lint/complexity/useOptionalChain: see requestRefresh
@@ -1110,7 +1188,7 @@ function checkApproach() {
 	}
 	if (seenAboveThreshold.size > 20) seenAboveThreshold.clear();
 	if (vibrated.size > 20) vibrated.clear();
-}
+};
 
 /**
  * Asks pkjs for the departures of the stop on screen (only that one: no
@@ -1120,7 +1198,7 @@ function checkApproach() {
  * Automatic requests (timer, Up/Down) are skipped while the data is fresh
  * enough (refreshAge), so cycling screens doesn't spend a call per press.
  */
-function requestRefresh(manual) {
+const requestRefresh = (manual) => {
 	const item = items[selectedIndex];
 	// Not `item?.type`: kept as written on real hardware (see git history).
 	// biome-ignore lint/complexity/useOptionalChain: see above
@@ -1144,13 +1222,49 @@ function requestRefresh(manual) {
 	markRefreshPending(key);
 	render(); // shows the spinner right away
 	flushOutbox();
-}
+};
+
+// Up/Down ask for the screen's data only once the presses stop for this
+// long: cycling quickly through the screens right after launch, while the
+// replies to the first requests and the alerts were coming in, froze the
+// watch (memory, 2026-11-16).
+const STEP_SETTLE_MS = 700;
+let stepTimer = null;
+
+/**
+ * Forgets the requests of the stops left behind: the queued ones are never
+ * sent, and the phone drops the answer of one in flight when the next
+ * request reaches it (handleRefreshStop). Coming back asks again, which the
+ * phone answers from its cache when it can.
+ */
+const dropOtherRefreshes = () => {
+	const item = items[selectedIndex];
+	const shownKey = item && item.type === "stop" ? departureKey(item) : "";
+	for (let i = refreshQueue.length - 1; i >= 0; i--) {
+		if (departureKey(refreshQueue[i]) !== shownKey) refreshQueue.splice(i, 1);
+	}
+	for (const key of Array.from(pendingRefresh.keys())) {
+		if (key !== shownKey) clearPendingRefresh(key);
+	}
+};
+
+/** Asks for the shown stop's data once Up/Down have been left alone. */
+const refreshOnceSettled = () => {
+	if (stepTimer !== null) clearTimeout(stepTimer);
+	stepTimer = setTimeout(
+		safe("stepRefresh", () => {
+			stepTimer = null;
+			requestRefresh(false);
+		}),
+		STEP_SETTLE_MS
+	);
+};
 
 /**
  * @param {object} dep - A departures entry.
  * @returns {number} How old it may get before an automatic refresh.
  */
-function refreshAge(dep) {
+const refreshAge = (dep) => {
 	if (dep.state !== "ok" || dep.staleReason || dep.pauseMinutes !== undefined) {
 		return REFRESH_INTERVAL_MS;
 	}
@@ -1159,10 +1273,10 @@ function refreshAge(dep) {
 	return next !== null && next.minutes > FAR_DEPARTURE_MINUTES
 		? FAR_REFRESH_INTERVAL_MS
 		: REFRESH_INTERVAL_MS;
-}
+};
 
 /** Starts the foreground refresh timer, once. */
-function startRefreshTimer() {
+const startRefreshTimer = () => {
 	if (refreshTimer !== null) return;
 	refreshTimer = setInterval(
 		safe("refreshTick", () => {
@@ -1172,7 +1286,7 @@ function startRefreshTimer() {
 		}),
 		REFRESH_INTERVAL_MS
 	);
-}
+};
 
 // --- Screen ---
 // One screen for the item at selectedIndex. describeScreen() works out what
@@ -1187,10 +1301,10 @@ function startRefreshTimer() {
  * @returns {object[]} What Up/Down cycles through: tracked stops (type
  *   "stop"), alert lines ("alert"), then settings once the config loaded.
  */
-function buildItemList() {
+const buildItemList = () => {
 	const list = [];
 	if (screensMode !== SCREENS_ALERTS) {
-		for (const stop of stops) list.push(Object.assign({ type: "stop" }, stop));
+		for (const stop of stops) list.push(stop);
 	}
 	if (screensMode !== SCREENS_STOPS) {
 		// Lines added in the alerts section always have a screen; the tracked
@@ -1214,7 +1328,7 @@ function buildItemList() {
 	// with nothing configured the screen says so instead.
 	if (configLoaded && list.length > 0) list.push({ type: "settings" });
 	return list;
-}
+};
 
 let items = [];
 let selectedIndex = 0;
@@ -1242,7 +1356,7 @@ const STATE_MESSAGES = {
  *   next: string, alert: string, footer: string}} What the screen shows
  *   now; "" hides a part.
  */
-function describeScreen() {
+const describeScreen = () => {
 	const model = {
 		banner: null,
 		title: "",
@@ -1369,7 +1483,7 @@ function describeScreen() {
 		model.next = `${t("thenLabel")} ${next.minutes2} min${next.mission2 ? ` - ${next.mission2}` : ""}`;
 	}
 	return model;
-}
+};
 
 const whiteSkin = new Skin({ fill: "white" });
 const rowStyle = new Style({ font: "18px Gothic", color: "black" });
@@ -1383,14 +1497,14 @@ const smallStyle = new Style({ font: "14px Gothic", color: "black" });
 // first use and kept.
 const skinCache = new Map();
 /** @param {string} color @returns {Skin} */
-function skinFor(color) {
+const skinFor = (color) => {
 	let skin = skinCache.get(color);
 	if (!skin) {
 		skin = new Skin({ fill: color });
 		skinCache.set(color, skin);
 	}
 	return skin;
-}
+};
 // Banner texts longer than this (an A->B trip: line, boarding and arrival
 // stops) would take 3 lines and overflow the banner in 18px: they use 14px.
 const LONG_BANNER_CHARS = 34;
@@ -1400,7 +1514,7 @@ const bannerStyleCache = new Map();
  * @param {boolean} small - The 14px font, for long texts.
  * @returns {Style}
  */
-function bannerStyle(color, small) {
+const bannerStyle = (color, small) => {
 	const key = `${color}|${small}`;
 	let style = bannerStyleCache.get(key);
 	if (!style) {
@@ -1411,7 +1525,7 @@ function bannerStyle(color, small) {
 		bannerStyleCache.set(key, style);
 	}
 	return style;
-}
+};
 
 /**
  * Hardware buttons: Piu routes them to the focused container's Behavior.
@@ -1464,8 +1578,9 @@ class MainBehavior extends Behavior {
 		if (items.length === 0) return;
 		selectedIndex = (selectedIndex + direction + items.length) % items.length;
 		alertPage = 0;
+		dropOtherRefreshes();
 		render();
-		requestRefresh(false);
+		refreshOnceSettled();
 	}
 }
 
@@ -1512,7 +1627,7 @@ const LAYOUT = ROUND
 		};
 
 /** @returns {Label} A hidden single-line label at LAYOUT[name]. */
-function label(name, style) {
+const label = (name, style) => {
 	const [top, inset] = LAYOUT[name];
 	const content = new Label(null, {
 		top: top,
@@ -1523,10 +1638,10 @@ function label(name, style) {
 	});
 	content.visible = false;
 	return content;
-}
+};
 
 /** @returns {Text} A hidden two-line text (Label doesn't wrap). */
-function text(name, style) {
+const text = (name, style) => {
 	const [top, inset] = LAYOUT[name];
 	const content = new Text(null, {
 		top: top,
@@ -1538,9 +1653,9 @@ function text(name, style) {
 	});
 	content.visible = false;
 	return content;
-}
+};
 
-function createView() {
+const createView = () => {
 	view.banner = new Container(null, {
 		left: 0,
 		right: 0,
@@ -1549,10 +1664,19 @@ function createView() {
 		skin: whiteSkin,
 	});
 	view.banner.visible = false;
-	view.bannerText = null; // created by applyBanner, per text color
+	// One Text, restyled by applyBanner: each Text content takes over 1 KB of
+	// the engine's memory, so they are never duplicated per color or font.
+	view.bannerText = new Text(null, {
+		left: LAYOUT.banner.inset,
+		right: LAYOUT.banner.inset,
+		top: 0,
+		bottom: 0,
+		style: bannerStyle("#ffffff", false),
+		string: "",
+	});
+	view.banner.add(view.bannerText);
 	view.title = label("title", titleStyle);
 	view.line = text("line", bodyStyle);
-	view.lineError = text("line", errorStyle);
 	view.status = label("status", titleStyle);
 	view.next = label("next", bodyStyle);
 	view.alert = label("alert", errorStyle);
@@ -1578,7 +1702,6 @@ function createView() {
 			view.banner,
 			view.title,
 			view.line,
-			view.lineError,
 			view.status,
 			view.next,
 			view.alert,
@@ -1587,76 +1710,72 @@ function createView() {
 		],
 	});
 	application.add(root);
-}
+};
 
 // What each content currently shows, so applyScreen only touches changes.
 const shown = {};
 
 /** Shows `value` in `view[name]`, or hides it when "". */
-function show(name, value) {
+const show = (name, value) => {
 	if (shown[name] === value) return;
 	shown[name] = value;
 	const content = view[name];
 	if (value) content.string = value;
 	content.visible = value !== "";
-}
+};
 
 /** @param {?{color: string, textColor: string, text: string}} banner */
-function applyBanner(banner) {
+const applyBanner = (banner) => {
 	const small = !!banner && banner.text.length > LONG_BANNER_CHARS;
-	const look = banner ? `${banner.color}|${banner.textColor}|${small}` : "";
+	const look = banner ? `${banner.textColor}|${small}` : "";
+	if (shown.bannerVisible !== !!banner) {
+		shown.bannerVisible = !!banner;
+		view.banner.visible = !!banner;
+	}
+	if (!banner) return;
+	if (shown.bannerColor !== banner.color) {
+		shown.bannerColor = banner.color;
+		view.banner.skin = skinFor(banner.color);
+	}
 	if (shown.bannerLook !== look) {
 		shown.bannerLook = look;
-		view.banner.visible = !!banner;
-		if (banner) {
-			view.banner.skin = skinFor(banner.color);
-			// A new Text per text color (rare: when switching lines) rather
-			// than restyling one.
-			view.banner.empty();
-			view.bannerText = new Text(null, {
-				left: LAYOUT.banner.inset,
-				right: LAYOUT.banner.inset,
-				top: 0,
-				bottom: 0,
-				style: bannerStyle(banner.textColor, small),
-				string: banner.text,
-			});
-			view.banner.add(view.bannerText);
-			shown.bannerText = banner.text;
-		}
+		view.bannerText.style = bannerStyle(banner.textColor, small);
 	}
-	if (banner && shown.bannerText !== banner.text) {
+	if (shown.bannerText !== banner.text) {
 		shown.bannerText = banner.text;
 		view.bannerText.string = banner.text;
 	}
-}
+};
 
 /** @param {ReturnType<typeof describeScreen>} model */
-function applyScreen(model) {
+const applyScreen = (model) => {
 	applyBanner(model.banner);
 	show("title", model.title);
-	show("line", model.lineError ? "" : model.line || "");
-	show("lineError", model.lineError ? model.line : "");
+	if (shown.lineError !== model.lineError) {
+		shown.lineError = model.lineError;
+		view.line.style = model.lineError ? errorStyle : bodyStyle;
+	}
+	show("line", model.line || "");
 	show("status", model.status);
 	show("next", model.next);
 	show("alert", model.alert);
 	show("footer", model.footer);
 	show("body", model.body);
-}
+};
 
 /** Brings the screen up to date. Cheap: only changed contents are touched. */
-function render() {
+const render = () => {
 	run("render", () => applyScreen(describeScreen()));
-}
+};
 
 /** @returns {boolean} False only when the watch knows the phone is gone. */
-function phoneConnected() {
+const phoneConnected = () => {
 	return !(
 		typeof watch !== "undefined" &&
 		watch.connected &&
 		watch.connected.app === false
 	);
-}
+};
 
 if (typeof watch !== "undefined") {
 	// The countdown moves on (times are counted down on the watch).

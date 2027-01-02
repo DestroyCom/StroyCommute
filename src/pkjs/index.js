@@ -2010,8 +2010,10 @@ const CONFIG_SEND_GAP_MS = 200;
  * @param {number} [retriesLeft]
  * @param {function()} [onDone] - Called once every item was sent or given
  *   up on.
+ * @param {number} [gap] - Pause after each acked item, CONFIG_SEND_GAP_MS
+ *   by default.
  */
-function sendItemsSequentially(items, index, retriesLeft, onDone) {
+function sendItemsSequentially(items, index, retriesLeft, onDone, gap) {
 	if (index >= items.length) {
 		if (onDone) onDone();
 		return;
@@ -2021,13 +2023,13 @@ function sendItemsSequentially(items, index, retriesLeft, onDone) {
 		items[index],
 		() => {
 			setTimeout(
-				() => sendItemsSequentially(items, index + 1, undefined, onDone),
-				CONFIG_SEND_GAP_MS
+				() => sendItemsSequentially(items, index + 1, undefined, onDone, gap),
+				gap || CONFIG_SEND_GAP_MS
 			);
 		},
 		() => {
 			if (retriesLeft > 0) {
-				sendItemsSequentially(items, index, retriesLeft - 1, onDone);
+				sendItemsSequentially(items, index, retriesLeft - 1, onDone, gap);
 			} else {
 				console.log(
 					"sendAppMessage: giving up on item " +
@@ -2036,7 +2038,7 @@ function sendItemsSequentially(items, index, retriesLeft, onDone) {
 						MAX_SEND_RETRIES +
 						" retries"
 				);
-				sendItemsSequentially(items, index + 1, undefined, onDone);
+				sendItemsSequentially(items, index + 1, undefined, onDone, gap);
 			}
 		}
 	);
@@ -2463,6 +2465,10 @@ function pruneLastGood(trackedStops) {
 	localStorage.setItem(LAST_GOOD_KEY, JSON.stringify(kept));
 }
 
+// Number of refreshStop requests so far: only the last one is answered (the
+// watch asks for the stop on screen, one at a time).
+let latestRefresh = 0;
+
 /**
  * Handles a watch-sent `refreshStop`: one stop-monitoring request on A, or
  * two in parallel (A and B) for an A->B trip, kept to trains serving A then
@@ -2471,11 +2477,16 @@ function pruneLastGood(trackedStops) {
  *   destStopRef?: string}} request
  */
 function handleRefreshStop(request) {
+	latestRefresh += 1;
+	const refreshId = latestRefresh;
 	const destStopRef = request.destStopRef || "";
 	const tripKey = [request.stopRef, request.lineRef, destStopRef].join("|");
 	// The config this request is answered under (see configId).
 	const requestConfigId = configId;
-	const send = (state, extra) =>
+	const send = (state, extra) => {
+		// The watch has moved on to another stop, or asked again: PRIM's
+		// answer stays cached here instead of taking the watch's memory.
+		if (refreshId !== latestRefresh) return;
 		sendDepartureUpdate(
 			request.stopRef,
 			request.lineRef,
@@ -2483,6 +2494,7 @@ function handleRefreshStop(request) {
 			state,
 			Object.assign({ configId: requestConfigId }, extra || {})
 		);
+	};
 	const reply = (state, extra) => {
 		if (state === "ok") {
 			console.log("fresh times for " + tripKey + ", saved");
@@ -2946,6 +2958,9 @@ function afterAlertRefresh(config, lines, cache, previous, failed) {
 // waiting one (it is newer) and goes once the current one is done.
 let alertSending = false;
 let alertWaiting = null;
+// Wider than the config's gap: each alertUpdate is the watch's heaviest
+// message to handle (its text is cut into pages there).
+const ALERT_SEND_GAP_MS = 500;
 
 /** @param {object[]} updates - A check's alertUpdates, parts in order. */
 function sendAlertUpdates(updates) {
@@ -2954,10 +2969,16 @@ function sendAlertUpdates(updates) {
 		return;
 	}
 	alertSending = true;
-	sendItemsSequentially(updates, 0, undefined, () => {
-		alertSending = false;
-		const next = alertWaiting;
-		alertWaiting = null;
-		if (next) sendAlertUpdates(next);
-	});
+	sendItemsSequentially(
+		updates,
+		0,
+		undefined,
+		() => {
+			alertSending = false;
+			const next = alertWaiting;
+			alertWaiting = null;
+			if (next) sendAlertUpdates(next);
+		},
+		ALERT_SEND_GAP_MS
+	);
 }
