@@ -240,16 +240,11 @@ test("switching between lines of different colors reuses the banner text", async
 	watch.restore();
 });
 
-test("an exception in a callback is journaled, sent to the phone, and the app goes on", async () => {
+test("an exception in a callback doesn't stop the app", async () => {
 	const watch = await started();
 	// A departureUpdate whose destination isn't a string makes the screen
 	// code throw (template literal on a Symbol).
 	watch.deliver({ ...OK, destination: Symbol("boom") });
-	const journal = JSON.parse(watch.storage.get("diagLog") || "[]");
-	const sentDiag = watch.sent.filter((m) => m.itemType === "diagReport");
-	const entries = journal.length ? journal : JSON.parse(sentDiag.at(-1).diagText);
-	assert.strictEqual(entries.at(-1).w, "render");
-	assert.match(entries.at(-1).tr, /rx departureUpdate ok/);
 	watch.deliver(OK);
 	watch.advance(1600);
 	assert.ok(watch.screen().includes("3 min"));
@@ -261,45 +256,11 @@ test("a write that can never succeed doesn't block the next ones", async () => {
 	watch.deliver(OK);
 	watch.advance(1600);
 	watch.failNextWrite(new Error("overflow"));
-	watch.press("select"); // refreshStop fails for good: dropped, recorded
+	watch.press("select"); // refreshStop fails for good: dropped
 	watch.press("select");
 	const kinds = watch.sent.map((m) => m.itemType);
-	assert.ok(kinds.includes("diagReport"));
 	assert.strictEqual(kinds.at(-1), "refreshStop");
 	watch.restore();
-});
-
-test("a launch that stopped during startup is reported at the next one", async () => {
-	const storage = new Map([["diagSession", "boot"]]);
-	const watch = await started([STOP], { storage });
-	const reports = watch.sent.filter((m) => m.itemType === "diagReport");
-	assert.strictEqual(reports.length, 1);
-	assert.strictEqual(JSON.parse(reports[0].diagText)[0].w, "previousLaunch");
-	assert.strictEqual(storage.get("diagSession"), "ready");
-	watch.advance(21000);
-	assert.strictEqual(storage.get("diagSession"), "ok");
-	watch.restore();
-});
-
-test("what a launch cut short during startup was doing is in the next one's report", async () => {
-	const storage = new Map();
-	const first = await started([STOP], { storage });
-	first.press("down");
-	first.advance(1000);
-	assert.match(storage.get("diagTrail"), /btn down/);
-	first.restore(); // "frozen" here, still at "ready"
-	const second = await started([STOP], { storage });
-	const reports = second.sent.filter((m) => m.itemType === "diagReport");
-	const entry = JSON.parse(reports[0].diagText)[0];
-	assert.strictEqual(entry.w, "previousLaunch");
-	assert.match(entry.tr, /rx configStop 1 > .*btn down/);
-	// Startup over: the trail is no longer kept in storage.
-	second.advance(21000);
-	assert.ok(!storage.has("diagTrail"));
-	second.press("down");
-	second.advance(2000);
-	assert.ok(!storage.has("diagTrail"));
-	second.restore();
 });
 
 /** A departureUpdate with departure times `m1`/`m2` minutes from now. */

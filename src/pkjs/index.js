@@ -63,9 +63,13 @@ const CONFIG_HTML = `<!DOCTYPE html>
   .moveButtons { display: flex; gap: 6px; margin-right: auto; }
   .moveBtn { background: #444; padding: 8px 14px; font-size: 15px; line-height: 1; }
   .moveBtn:disabled { opacity: 0.3; }
+  /* <test-only> */
   #diagText { width: 100%; margin-top: 8px; padding: 8px; font-family: monospace; font-size: 12px; background: #111; color: #ddd; border: 1px solid #444; border-radius: 4px; white-space: pre-wrap; overflow-wrap: anywhere; }
+  /* </test-only> */
   .optionRow { display: block; margin-top: 10px; }
+  /* <test-only> */
   .diagButtons { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+  /* </test-only> */
 </style>
 </head>
 <body>
@@ -179,6 +183,7 @@ const CONFIG_HTML = `<!DOCTYPE html>
     <div class="searchStatus" data-i18n="pluginHint">For watchfaces that use Pebble plugins. Updated every 2 minutes at most, for your first 3 trips, and no more once fewer than 300 PRIM calls are left for the day.</div>
   </fieldset>
 
+  <!-- <test-only> -->
   <!-- Error journal: filled from window.__diagLog (see buildConfigDataUri in
        src/pkjs/index.js). Stays on the phone; the user copies it by hand. -->
   <fieldset>
@@ -194,6 +199,7 @@ const CONFIG_HTML = `<!DOCTYPE html>
       <div class="searchStatus" id="diagCopyStatus"></div>
     </details>
   </fieldset>
+  <!-- </test-only> -->
 
   <p id="itemCount"></p>
   <button type="button" onclick="save()" data-i18n="save">Save</button>
@@ -275,6 +281,7 @@ const CONFIG_HTML = `<!DOCTYPE html>
       pluginLegend: "Cadrans",
       pluginLabel: "Partager mes prochains départs avec les cadrans",
       pluginHint: "Pour les cadrans compatibles avec les plugins Pebble. Mise à jour toutes les 2 minutes au plus, pour tes 3 premiers trajets, et plus du tout quand il reste moins de 300 appels PRIM dans la journée.",
+      // <test-only>
       diagLegend: "Diagnostic",
       diagNone: "Aucune erreur enregistrée.",
       diagCount: "{n} erreur(s) enregistrée(s). En cas de souci, copie le journal et envoie-le au développeur.",
@@ -284,6 +291,7 @@ const CONFIG_HTML = `<!DOCTYPE html>
       diagCopyFailed: "Copie impossible : sélectionne le texte à la main.",
       diagClear: "Effacer le journal",
       diagClearConfirm: "Effacer le journal ? La page se fermera sans enregistrer tes autres modifications.",
+      // </test-only>
       add: "Ajouter",
       cancel: "Annuler",
       searching: "Recherche...",
@@ -366,6 +374,7 @@ const CONFIG_HTML = `<!DOCTYPE html>
       pluginLegend: "Watchfaces",
       pluginLabel: "Share my next departures with watchfaces",
       pluginHint: "For watchfaces that use Pebble plugins. Updated every 2 minutes at most, for your first 3 trips, and no more once fewer than 300 PRIM calls are left for the day.",
+      // <test-only>
       diagLegend: "Diagnostics",
       diagNone: "No error recorded.",
       diagCount: "{n} error(s) recorded. If something goes wrong, copy the log and send it to the developer.",
@@ -375,6 +384,7 @@ const CONFIG_HTML = `<!DOCTYPE html>
       diagCopyFailed: "Can't copy: select the text by hand.",
       diagClear: "Clear the log",
       diagClearConfirm: "Clear the log? The page will close without saving your other changes.",
+      // </test-only>
       add: "Add",
       cancel: "Cancel",
       searching: "Searching...",
@@ -443,7 +453,7 @@ const CONFIG_HTML = `<!DOCTYPE html>
   function onLanguageChange() {
     lang = resolveLanguage(document.getElementById("language").value);
     applyStaticTranslations();
-    renderDiag();
+    renderDiag(); // test-only
     var stops = collectStops();
     var lines = collectLines();
     document.getElementById("stopsList").innerHTML = "";
@@ -1397,6 +1407,7 @@ const CONFIG_HTML = `<!DOCTYPE html>
     return { maxCalls: maxCalls, windowMinutes: windowMinutes, pauseMinutes: pauseMinutes };
   }
 
+  // <test-only>
   /**
    * @param {object[]} entries - Error journal entries (see src/pkjs/diag.js).
    * @returns {string} One readable block per entry, most recent first.
@@ -1451,6 +1462,7 @@ const CONFIG_HTML = `<!DOCTYPE html>
     if (!confirm(t("diagClearConfirm"))) return;
     document.location = "pebblejs://close#" + encodeURIComponent(JSON.stringify({ action: "clearDiag" }));
   }
+  // </test-only>
 
   /** Closes the webview asking pkjs to lift the call guard's pause and refresh. */
   function resetGuard() {
@@ -1516,7 +1528,7 @@ const CONFIG_HTML = `<!DOCTYPE html>
     document.getElementById("language").value = choice;
     lang = resolveLanguage(choice);
     applyStaticTranslations();
-    renderDiag();
+    renderDiag(); // test-only
     updateCount();
     if (!initial) return;
     document.getElementById("apiKey").value = initial.apiKey || "";
@@ -1620,10 +1632,14 @@ function buildConfigDataUri() {
 	// Resolved here rather than from the webview's navigator.language so the
 	// page's "auto" matches what the watch shows (see resolveLanguage).
 	const watchLanguage = JSON.stringify(resolveLanguage("auto"));
+	let injectedScript = `window.__initialConfig = ${injected}; window.__watchLanguage = ${watchLanguage};`;
+	// <test-only>
 	const diagLog = JSON.stringify(loadDiag()).replace(/</g, "\\u003c");
+	injectedScript += ` window.__diagLog = ${diagLog};`;
+	// </test-only>
 	const html = CONFIG_HTML.replace(
 		"<script>",
-		`<script>window.__initialConfig = ${injected}; window.__watchLanguage = ${watchLanguage}; window.__diagLog = ${diagLog};`
+		() => `<script>${injectedScript}`
 	);
 	return `data:text/html;charset=utf-8;base64,${utf8ToBase64(html)}`;
 }
@@ -1641,13 +1657,18 @@ const {
 } = require("./trips");
 const { watchLineColors } = require("./colors");
 const alerts = require("./alerts");
-const { parseWatchDiag, mergeDiagEntries } = require("./diag");
+const { parseWatchDiag, mergeDiagEntries } = require("./diag"); // test-only
 
+// <test-only>
 // --- Error journal (config page > Diagnostic) ---
-// Collects the watch's own journal (diagReport messages) and pkjs's
+// Only in the test app: scripts/build-app.js removes the test-only code from
+// the appstore app. Collects the watch's own journal (diagReport messages) and pkjs's
 // exceptions, so a crash in the field can be read afterwards without a
 // debugger or a live `pebble logs`. Stays on the phone: nothing is uploaded.
 const DIAG_KEY = "stroycommuteDiag";
+// </test-only>
+// The appstore app erases the error log that versions up to 2.0.1 kept.
+// release-only: localStorage.removeItem("stroycommuteDiag");
 
 /**
  * @param {string} key - localStorage key holding JSON.
@@ -1665,6 +1686,7 @@ function readJson(key, fallback) {
 	}
 }
 
+// <test-only>
 /** @returns {object[]} Stored journal entries, [] if none/garbled. */
 function loadDiag() {
 	try {
@@ -1694,14 +1716,16 @@ function watchDescription() {
 		return "";
 	}
 }
+// </test-only>
 
 /**
- * Records a pkjs exception in the journal. Never throws.
+ * Logs a pkjs exception; the test app also records it. Never throws.
  * @param {string} where
  * @param {*} error
  */
 function recordPhoneError(where, error) {
 	console.log(`error in ${where}: ${error}`);
+	// <test-only>
 	try {
 		const entry = { t: Date.now(), src: "phone", w: where, m: String(error) };
 		// biome-ignore lint/complexity/useOptionalChain: no `?.` in pkjs (webpack 1)
@@ -1710,12 +1734,13 @@ function recordPhoneError(where, error) {
 	} catch (storeError) {
 		console.log(`journal write failed: ${storeError}`);
 	}
+	// </test-only>
 }
 
 /**
- * @param {string} where - Recorded if `fn` throws.
+ * @param {string} where - Reported if `fn` throws.
  * @param {Function} fn
- * @returns {Function} `fn`, recording instead of propagating exceptions.
+ * @returns {Function} `fn`, reporting instead of propagating exceptions.
  */
 function guarded(where, fn) {
 	return function (...args) {
@@ -1801,8 +1826,10 @@ Pebble.addEventListener(
 function handleAppMessage(payload) {
 	if (payload.itemType === "refreshStop") {
 		handleRefreshStop(payload);
+		// <test-only>
 	} else if (payload.itemType === "diagReport") {
 		storeDiag(parseWatchDiag(payload.diagText, watchDescription()));
+		// </test-only>
 	} else if (payload.itemType === "refreshAlerts") {
 		refreshAlerts();
 	} else if (payload.itemType === "configResendRequest") {
@@ -1827,11 +1854,13 @@ Pebble.addEventListener(
 	guarded("webviewclosed", (e) => {
 		if (!e.response) return;
 		const config = JSON.parse(decodeURIComponent(e.response));
+		// <test-only>
 		// Config page > Diagnostic > Clear: closes without saving the settings.
 		if (config.action === "clearDiag") {
 			localStorage.removeItem(DIAG_KEY);
 			return;
 		}
+		// </test-only>
 		// Config page > PRIM call guard > Lift the pause: also closes
 		// without saving.
 		if (config.action === "resetGuard") {

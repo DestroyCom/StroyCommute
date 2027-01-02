@@ -19,7 +19,8 @@
 		"sync:config": "node scripts/sync-config-html.js",
 		"check:config": "node scripts/sync-config-html.js --check && node scripts/check-config-script.js && node scripts/build-plugin.js --check",
 		"sync:plugin": "node scripts/build-plugin.js",
-		"build:test": "node scripts/test-build.js"
+		"build:release": "node scripts/build-app.js",
+		"build:test": "node scripts/build-app.js --test"
 	},
 	"pebble": {
 		"displayName": "StroyCommute",

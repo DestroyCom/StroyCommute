@@ -36,7 +36,7 @@ jobs:
         with:
           node-version: 24
       - uses: ./.github/actions/setup-pebble
-      - run: pebble build
+      - run: npm run build:release
       - run: npm run build:test
       - uses: actions/upload-artifact@v4
         with:

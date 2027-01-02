@@ -84,18 +84,20 @@ const t = (key, n) => {
 	return n === undefined ? str : str.replace("{n}", String(n));
 };
 
-// --- Diagnostics ---
-// Store builds can't be debugged live: there is no xsbug on Pebble and
-// nobody is watching `pebble logs` when a crash happens. An exception thrown
-// from anything the runtime calls back into (AppMessage, timers, buttons) is
-// fatal -- Alloy aborts the app ("Alloy: Fatal Error") -- and XS reports a
-// bad call as a bare "call: not a function", naming neither the function nor
-// the line. So every such entry point runs through safe()/run() below, which
-// keep the app alive and record the error in a small journal instead: the
-// entry point's name, the message, the stack when XS has one, and a trail of
-// the last events. The journal lives in the watch's localStorage until it
-// reaches pkjs (see tryWriteDiag), which keeps it for the config page's
-// Diagnostic section.
+// --- Errors and storage ---
+// An exception thrown from anything the runtime calls back into (AppMessage,
+// timers, buttons) is fatal -- Alloy aborts the app ("Alloy: Fatal Error") --
+// and XS reports a bad call as a bare "call: not a function", naming neither
+// the function nor the line. So every such entry point runs through
+// safe()/run() below, which keep the app alive.
+
+// <test-only>
+// The test app (scripts/build-app.js) also records them: nobody is watching
+// `pebble logs` when a crash happens. A small journal holds the entry point's
+// name, the message, the stack when XS has one, and a trail of the last
+// events, in the watch's localStorage until it reaches pkjs (see writeDiag),
+// which keeps it for the config page's Diagnostic section. None of this is in
+// the appstore app: the test-only code is removed from its build.
 
 const DIAG_LOG_KEY = "diagLog";
 const DIAG_SESSION_KEY = "diagSession";
@@ -106,18 +108,15 @@ const DIAG_MAX_TEXT = 2000;
 
 const trail = [];
 
-// The trail is also saved in storage during startup (see markSession):
-// a launch cut short there is reported at the next one with what it was
-// doing. A second at most between writes, and none once the launch got
-// to "ok" (flash wear): a crash after that isn't detected anyway.
+// The trail is also saved in storage, a second at most between writes: a
+// launch cut short (see markSession) is reported at the next one with what
+// it was doing.
 const DIAG_TRAIL_KEY = "diagTrail";
 const TRAIL_SAVE_DELAY_MS = 1000;
-let trailSaved = true; // while startup lasts, false = a save is scheduled
-let trailSaveTimer = null;
+let trailSaved = true; // false = a save is scheduled, null = app closed
 
 const saveTrail = () => {
-	trailSaveTimer = null;
-	if (trailSaved === null) return; // startup over
+	if (trailSaved === null) return;
 	storageSet(DIAG_TRAIL_KEY, trail.join(" > "));
 	trailSaved = true;
 };
@@ -129,12 +128,13 @@ const note = (event) => {
 	if (trailSaved === true) {
 		trailSaved = false;
 		try {
-			trailSaveTimer = setTimeout(saveTrail, TRAIL_SAVE_DELAY_MS);
+			setTimeout(saveTrail, TRAIL_SAVE_DELAY_MS);
 		} catch {
 			trailSaved = true; // never let diagnostics crash the app
 		}
 	}
 };
+// </test-only>
 
 /** @returns {string|null} localStorage value, null if missing or unreadable. */
 const storageGet = (key) => {
@@ -145,7 +145,7 @@ const storageGet = (key) => {
 	}
 };
 
-/** localStorage write that never throws (diagnostics must not crash the app). */
+/** localStorage write that never throws. */
 const storageSet = (key, value) => {
 	try {
 		localStorage.setItem(key, value);
@@ -163,6 +163,7 @@ const storageRemove = (key) => {
 	}
 };
 
+// <test-only>
 /** @returns {object[]} Journal entries not yet handed to pkjs. */
 const loadDiagLog = () => {
 	const raw = storageGet(DIAG_LOG_KEY);
@@ -203,9 +204,12 @@ const recordDiag = (where, message, stack, trailText) => {
 		console.log(`diag record failed: ${error}`);
 	}
 };
+// </test-only>
 
-/** Records `error` and tries to hand the journal to pkjs right away. */
+/** Logs `error`; the test app also records it and tells pkjs right away. */
 const reportError = (where, error) => {
+	console.log(`error in ${where}: ${error}`);
+	// <test-only>
 	// biome-ignore lint/complexity/useOptionalChain: no `?.` on this XS build, see requestRefresh
 	recordDiag(where, error, error && error.stack);
 	try {
@@ -213,12 +217,13 @@ const reportError = (where, error) => {
 	} catch (flushError) {
 		console.log(`diag flush failed: ${flushError}`);
 	}
+	// </test-only>
 };
 
 /**
- * @param {string} where - Name recorded if `fn` throws.
+ * @param {string} where - Name reported if `fn` throws.
  * @param {Function} fn
- * @returns {Function} `fn` with the same arguments, recording
+ * @returns {Function} `fn` with the same arguments, reporting
  *   instead of propagating any exception (which would abort the app).
  */
 const safe = (where, fn) => {
@@ -233,7 +238,7 @@ const safe = (where, fn) => {
 };
 
 /**
- * Runs `fn` now, recording instead of propagating any exception.
+ * Runs `fn` now, reporting instead of propagating any exception.
  * @param {string} where
  * @param {Function} fn
  * @param {*} [fallback] - Returned when `fn` throws.
@@ -247,18 +252,19 @@ const run = (where, fn, fallback) => {
 	}
 };
 
+// <test-only>
 // How far the previous launch got. Written at a few milestones only (flash
 // wear): "boot" at launch, "ready" once the config is loaded, "ok" a little
-// later, "exit" when Back closes the app. A launch left at "boot" or "ready"
-// was cut short during startup -- the trace of what safe() can't catch: an
-// engine abort (memory full), a native fault, a frozen watch that had to be
-// restarted.
+// later, "exit" when Back closes the app. Any other last stage than "exit" is
+// the trace of what safe() can't catch: an engine abort (memory full), a
+// native fault, a frozen watch that had to be restarted -- or an app closed
+// some other way than Back.
 const SESSION_OK_DELAY_MS = 20000;
 const previousSession = storageGet(DIAG_SESSION_KEY);
-if (previousSession === "boot" || previousSession === "ready") {
+if (previousSession && previousSession !== "exit") {
 	recordDiag(
 		"previousLaunch",
-		`stopped at "${previousSession}" (crash, freeze, or closed while loading)`,
+		`stopped at "${previousSession}" (crash, freeze, or closed without Back)`,
 		"",
 		storageGet(DIAG_TRAIL_KEY) || ""
 	);
@@ -271,16 +277,16 @@ const markSession = (stage) => {
 	if (sessionStage === stage) return;
 	sessionStage = stage;
 	storageSet(DIAG_SESSION_KEY, stage);
-	if ((stage === "ok" || stage === "exit") && trailSaved !== null) {
-		// Startup over: the trail is no longer saved, nor kept.
+	if (stage === "exit") {
 		trailSaved = null;
-		if (trailSaveTimer !== null) clearTimeout(trailSaveTimer);
-		trailSaveTimer = null;
 		storageRemove(DIAG_TRAIL_KEY);
 	}
 };
 markSession("boot");
 diagPending = loadDiagLog().length > 0;
+// </test-only>
+// The appstore app erases the error log that versions up to 2.0.1 kept.
+// release-only: for (const key of ["diagLog", "diagSession", "diagTrail"]) storageRemove(key);
 
 // --- Config state ---
 // Filled from the configMeta/configStop/configLine items pkjs sends one at a
@@ -339,7 +345,7 @@ const ALL_MESSAGE_KEYS = [
 	"staleReason",
 	"staleAge",
 	"pauseMinutes",
-	"diagText",
+	"diagText", // test-only
 	"departTime",
 	"departTime2",
 	"vibrateMinutes",
@@ -364,7 +370,7 @@ const message = new Message({
 	keys: MESSAGE_KEY_CODES,
 	// AppMessage buffers, taken from the app's RAM (the default is the
 	// 8,200-byte maximum each way). The largest message in is an alertUpdate
-	// (under 1 KB), the largest out the error journal (DIAG_MAX_TEXT chars).
+	// (under 1 KB), the largest out the test app's error report (2,000 chars).
 	input: 2048,
 	output: 2560,
 	onReadable: safe("message.onReadable", () => {
@@ -374,9 +380,11 @@ const message = new Message({
 		msg.forEach((value, key) => {
 			item[key] = value;
 		});
+		// <test-only>
 		note(
 			`rx ${item.itemType} ${item.itemIndex === undefined ? item.state : item.itemIndex}`
 		);
+		// </test-only>
 		if (item.itemType === "departureUpdate") {
 			handleDepartureUpdate(item);
 		} else if (item.itemType === "alertUpdate") {
@@ -394,8 +402,8 @@ const message = new Message({
 });
 
 // --- Outbox ---
-// Writers of the single outbound slot, in priority order: the error
-// journal, a config resend request, then refreshStop requests.
+// Writers of the single outbound slot, in priority order: the test app's
+// error report, a config resend request, then refreshStop requests.
 let configRequestPending = false;
 let alertRequestPending = false;
 const refreshQueue = [];
@@ -413,21 +421,23 @@ const isBusyWriteError = (error) => {
 
 /**
  * @param {Map<string, *>} map - Keys from ALL_MESSAGE_KEYS.
- * @returns {"sent"|"busy"|"failed"} "failed" is recorded in the journal;
+ * @returns {"sent"|"busy"|"failed"} on "failed",
  *   the caller drops the message.
  */
 const writeMessage = (map) => {
 	try {
 		message.write(map);
-		note(`tx ${map.get("itemType")}`);
+		note(`tx ${map.get("itemType")}`); // test-only
 		return "sent";
 	} catch (error) {
 		if (isBusyWriteError(error)) return "busy";
-		recordDiag(`write ${map.get("itemType")}`, error);
+		console.log(`write ${map.get("itemType")} failed: ${error}`);
+		recordDiag(`write ${map.get("itemType")}`, error); // test-only
 		return "failed";
 	}
 };
 
+// <test-only>
 /**
  * Hands the journal to pkjs (itemType "diagReport"), oldest entries dropped
  * if it doesn't fit in one message.
@@ -456,6 +466,7 @@ const writeDiag = () => {
 	diagPending = true;
 	return false;
 };
+// </test-only>
 
 /**
  * @param {{stopRef: string, lineRef: string, lineName: string,
@@ -476,7 +487,7 @@ const refreshStopMessage = (stop) => {
 
 /** Writes whatever is waiting, in priority order, while the slot is free. */
 const flushOutbox = () => {
-	if (diagPending && !writeDiag()) return;
+	if (diagPending && !writeDiag()) return; // test-only
 	if (configRequestPending) {
 		const result = writeMessage(new Map([["itemType", "configResendRequest"]]));
 		if (result === "busy") return;
@@ -495,7 +506,7 @@ const flushOutbox = () => {
 	}
 	while (refreshQueue.length > 0) {
 		if (writeMessage(refreshStopMessage(refreshQueue[0])) === "busy") return;
-		refreshQueue.shift(); // sent, or failed and recorded
+		refreshQueue.shift(); // sent, or failed for good
 	}
 };
 
@@ -539,7 +550,7 @@ const requestConfigResend = () => {
 	// armed by flushOutbox once this one is written.
 	if (!configRequestPending) {
 		configResendCount++;
-		note(`resend ${configResendCount}`);
+		note(`resend ${configResendCount}`); // test-only
 		configRequestPending = true;
 	}
 	flushOutbox();
@@ -632,6 +643,7 @@ const onConfigReady = () => {
 	requestAlertsSoon();
 	startAlertTimer();
 	run("scheduleCommuteWakeup", scheduleCommuteWakeup);
+	// <test-only>
 	if (sessionStage === "boot") {
 		markSession("ready");
 		setTimeout(
@@ -641,6 +653,7 @@ const onConfigReady = () => {
 			SESSION_OK_DELAY_MS
 		);
 	}
+	// </test-only>
 };
 
 // --- Traffic alerts ---
@@ -1183,7 +1196,7 @@ const checkApproach = () => {
 		!vibrated.has(next.departTime)
 	) {
 		vibrated.add(next.departTime);
-		note("vibrate");
+		note("vibrate"); // test-only
 		Vibes.doublePulse();
 	}
 	if (seenAboveThreshold.size > 20) seenAboveThreshold.clear();
@@ -1280,7 +1293,7 @@ const startRefreshTimer = () => {
 	if (refreshTimer !== null) return;
 	refreshTimer = setInterval(
 		safe("refreshTick", () => {
-			note("tick");
+			note("tick"); // test-only
 			requestRefresh(false);
 			render(); // the "updated N min ago" line moves on
 		}),
@@ -1535,12 +1548,12 @@ const bannerStyle = (color, small) => {
  */
 class MainBehavior extends Behavior {
 	onPressUp() {
-		note("btn up");
+		note("btn up"); // test-only
 		run("onPressUp", () => this.step(-1));
 		return true;
 	}
 	onPressDown() {
-		note("btn down");
+		note("btn down"); // test-only
 		run("onPressDown", () => this.step(1));
 		return true;
 	}
@@ -1549,7 +1562,7 @@ class MainBehavior extends Behavior {
 		// press: one action per physical press.
 		if (this.selectDown) return true;
 		this.selectDown = true;
-		note("btn select");
+		note("btn select"); // test-only
 		run("onPressSelect", () => {
 			const item = items[selectedIndex];
 			const info =
@@ -1570,7 +1583,7 @@ class MainBehavior extends Behavior {
 	}
 	/** Not consumed (returns false): the OS then closes the app as usual. */
 	onPressBack() {
-		markSession("exit");
+		markSession("exit"); // test-only
 		return false;
 	}
 	/** Moves selectedIndex by `direction`, wrapping, and refreshes if stale. */
@@ -1790,7 +1803,7 @@ if (typeof watch !== "undefined") {
 	watch.addEventListener(
 		"connected",
 		safe("connected", () => {
-			note(`connected ${phoneConnected()}`);
+			note(`connected ${phoneConnected()}`); // test-only
 			render();
 			if (!phoneConnected()) return;
 			// The phone is back before the config ever came (the app was

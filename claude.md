@@ -80,8 +80,9 @@ And the Pebble framework docs and reference:
 ## Commands
 
 ```bash
-pebble build                       # compile
-npm run build:test                 # test version, build/StroyCommute-Test.pbw (see below)
+pebble build                       # compile, for the emulator only
+npm run build:test                 # test app, build/StroyCommute-Test.pbw (see "Builds")
+npm run build:release              # appstore app, build/StroyCommute.pbw
 pebble install --emulator emery    # emulator, Pebble Time 2 (verify availability at implementation time)
 pebble install --phone <phone-ip>  # physical watch over LAN (Pebble app > Settings > Phone > Connectivity > LAN developer connection)
 pebble logs                        # live logs, embeddedjs + pkjs
@@ -93,17 +94,26 @@ Build from a WSL-native copy of the repo (`rsync` to `~/dev/StroyCommute`,
 excluding `node_modules`, `build` and `.prim_key`): npm writes corrupted
 files under `/mnt/d`.
 
-## Test builds
+## Builds: appstore app and test app
 
-Any `.pbw` handed over to try on the watch must come from
-`npm run build:test` (or CI's `StroyCommute-Test-pbw` artifact), never from a
-plain `pebble build`: it has its own UUID and the name "Test StroyCommute", so
-it installs next to the appstore app instead of replacing it, and keeps its
-settings from one test build to the next. Never change either UUID. Its Diagnostics
-log also covers crashes after startup, which the store app ignores
-(`testWatchCode` in the script edits the watch code for that). To build a
-branch without touching it, pass a worktree of it:
-`node scripts/test-build.js <folder>`.
+`scripts/build-app.js` makes both, from a temporary copy of the repo. Never
+hand out a plain `pebble build`: it gives the test code the appstore identity.
+
+- `npm run build:release` (used by the Release workflow): the appstore app. It
+  must not record anything about its use, not even contain the code for it, so
+  nobody can think they are being watched (the owner's decision, 2027-01-02).
+  The error journal and the Diagnostic settings are removed before building,
+  the tests run again on the result, and the build fails if any trace is left.
+- `npm run build:test` (also CI's `StroyCommute-Test-pbw` artifact): any
+  `.pbw` handed over to try on the watch. It keeps the journal, which also
+  reports crashes, and has its own UUID and the name "Test StroyCommute", so
+  it installs next to the appstore app and keeps its settings from one test
+  build to the next. Never change either UUID.
+
+New logging or diagnostic code must be marked test-only, in `src/` and in
+`config/index.html` (the syntax is at the top of the script), and its tests go
+in `test/diag*.test.js`. To build another branch's worktree, pass its folder:
+`node scripts/build-app.js --test <folder>`.
 
 ## Project rules
 

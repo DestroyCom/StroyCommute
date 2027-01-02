@@ -97,9 +97,10 @@ jobs:
         env:
           VERSION: ${{ steps.bump.outputs.version }}
         run: |
-          pebble build
-          PBW="$(ls build/*.pbw)"  # named after the checkout directory
-          LABEL="$(node -p "require('./build/appinfo.json').versionLabel")"
+          # Without the test-only code; fails if any is left in the .pbw.
+          npm run build:release
+          PBW=build/StroyCommute.pbw
+          LABEL="$(unzip -p "${PBW}" appinfo.json | jq -r .versionLabel)"
           test "${LABEL}" = "${VERSION}" || { echo "::error::.pbw version ${LABEL} != ${VERSION}"; exit 1; }
           SIZE=$(stat -c %s "${PBW}")
           test "${SIZE}" -le 4613734 || { echo "::error::.pbw is ${SIZE} bytes, over the 4.4 MB appstore limit"; exit 1; }

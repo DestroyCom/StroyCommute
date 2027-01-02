@@ -108,7 +108,7 @@ function loadPhone(options = {}) {
 	Object.assign(globalThis, fakes);
 	Date.now = () => now;
 
-	for (const file of ["index.js", "trips.js", "diag.js"]) {
+	for (const file of ["index.js", "trips.js"]) {
 		delete require.cache[require.resolve(path.join(PKJS, file))];
 	}
 	const log = console.log;
